@@ -5,7 +5,7 @@ import type { H3Event } from 'h3'
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise'
 import { loadSsh2 } from './lazy-deps'
 import { hasPermission, type AuthSession } from './auth'
-import { mysqlQueryOptions } from './mysql'
+import { getMysqlPool, mysqlQueryOptions } from './mysql'
 import { apiError, apiSuccess } from './response'
 import { withReadSession } from './read'
 import { getNitroServerConfig } from './runtime'
@@ -100,6 +100,39 @@ export interface LvDunLastInfo {
   lot: string
 }
 
+export type UsbControlStatus = 'whitelist' | 'allowed' | 'unmanaged' | 'unknown'
+export type PrintControlStatus = 'restricted' | 'allowed' | 'unmanaged' | 'unknown'
+
+export const USB_CONTROL_STATUS_SET = new Set<UsbControlStatus>([
+  'whitelist',
+  'allowed',
+  'unmanaged',
+  'unknown',
+])
+
+export const PRINT_CONTROL_STATUS_SET = new Set<PrintControlStatus>([
+  'restricted',
+  'allowed',
+  'unmanaged',
+  'unknown',
+])
+
+export function normalizeUsbControlStatus(value: unknown): UsbControlStatus {
+  const raw = String(value ?? '').trim().toLowerCase()
+  if (USB_CONTROL_STATUS_SET.has(raw as UsbControlStatus)) {
+    return raw as UsbControlStatus
+  }
+  return 'unknown'
+}
+
+export function normalizePrintControlStatus(value: unknown): PrintControlStatus {
+  const raw = String(value ?? '').trim().toLowerCase()
+  if (PRINT_CONTROL_STATUS_SET.has(raw as PrintControlStatus)) {
+    return raw as PrintControlStatus
+  }
+  return 'unknown'
+}
+
 export interface LvDunModuleEx {
   id: number
   ld: number
@@ -107,11 +140,42 @@ export interface LvDunModuleEx {
   au: number
 }
 
+export interface LvDunDriverBlock {
+  gid: number
+  cid: number
+  driverType: number
+  controlCode: number
+}
+
+export interface LvDunModuleFilter {
+  gid: number
+  cid: number
+  moduleId: number
+}
+
+export interface LvDunPrinterCtrlSet {
+  gid: number
+  cid: number
+  ctrlSet: number
+}
+
+export interface LvDunPrinterCtrl {
+  gid: number
+  cid: number
+  ctrlCode: number
+  printerName: string
+  driverName: string
+}
+
 export interface LvDunSnapshot {
   groups: LvDunGroup[]
   comps: LvDunComputer[]
   clast: LvDunLastInfo[]
   mce: LvDunModuleEx[]
+  driverBlocks?: LvDunDriverBlock[]
+  moduleFilters?: LvDunModuleFilter[]
+  printerCtrlSets?: LvDunPrinterCtrlSet[]
+  printerCtrls?: LvDunPrinterCtrl[]
   hw: Record<string, Record<string, Array<{ r: number; v: string }>>>
 }
 
@@ -136,6 +200,8 @@ export interface ExistingItAssetRow {
   ip_address: string | null
   mac_address: string | null
   lvdun_id?: number | null
+  usb_control_status?: string | null
+  print_control_status?: string | null
   print_count: number
   remark: string | null
 }
@@ -157,6 +223,10 @@ export interface LvDunSyncUpdateItem {
   newUserName: string
   newUserUserid: string
   newUseDept: string
+  oldUsbControlStatus?: UsbControlStatus
+  newUsbControlStatus?: UsbControlStatus
+  oldPrintControlStatus?: PrintControlStatus
+  newPrintControlStatus?: PrintControlStatus
   printCount: number
 }
 
@@ -191,6 +261,8 @@ export interface LvDunSyncInsertItem {
   osVersion: string
   ipAddress: string
   macAddress: string
+  usbControlStatus?: UsbControlStatus
+  printControlStatus?: PrintControlStatus
   remark: string
 }
 
@@ -380,6 +452,261 @@ function cleanSerial(sysSn: string, boardSn: string): string {
   return ''
 }
 
+export interface LvDunUsbPolicyIndex {
+  dbGroups: Set<number>
+  dbComps: Set<number>
+  mfExempt: Set<number>
+  mceById: Map<number, LvDunModuleEx>
+}
+
+export function buildLvDunUsbPolicyIndex(snapshot: Pick<LvDunSnapshot, 'mce' | 'driverBlocks' | 'moduleFilters'>): LvDunUsbPolicyIndex {
+  const mceById = new Map<number, LvDunModuleEx>()
+  for (const m of snapshot.mce || []) mceById.set(m.id, m)
+
+  const dbGroups = new Set<number>()
+  const dbComps = new Set<number>()
+  for (const row of snapshot.driverBlocks || []) {
+    if (row.driverType !== 3 || row.controlCode !== 2) continue
+    if (row.cid > 0) dbComps.add(row.cid)
+    else if (row.gid > 0 && row.cid === 0) dbGroups.add(row.gid)
+  }
+
+  const mfExempt = new Set<number>()
+  for (const row of snapshot.moduleFilters || []) {
+    if ((row.moduleId === 32 || row.moduleId === 39) && row.cid > 0) {
+      mfExempt.add(row.cid)
+    }
+  }
+
+  return { dbGroups, dbComps, mfExempt, mceById }
+}
+
+export function evaluateLvDunUsbControlStatus(
+  comp: Pick<LvDunComputer, 'id' | 'gid'> | undefined,
+  policy: LvDunUsbPolicyIndex,
+): UsbControlStatus {
+  if (!comp) return 'unmanaged'
+  const mod = policy.mceById.get(comp.id)
+  if (policy.mceById.size > 0) {
+    if (!mod || (mod.ld === 0 && mod.dk === 0 && mod.au === 0)) {
+      return 'unmanaged'
+    }
+  }
+  const inDriverBlock = policy.dbGroups.has(comp.gid) || policy.dbComps.has(comp.id)
+  const hasUsbControlMod = (((mod?.dk ?? 0) & 80) !== 0)
+  const isExempt = policy.mfExempt.has(comp.id)
+  if (inDriverBlock && hasUsbControlMod && !isExempt) {
+    return 'whitelist'
+  }
+  return 'allowed'
+}
+
+const VIRTUAL_PLACEHOLDER_PRINTER_RE = /onenote|microsoft print to pdf|microsoft xps|send to onenote|^fax$/i
+
+export function isVirtualPlaceholderPrinter(printerName: string, driverName = ''): boolean {
+  const joined = `${String(printerName ?? '').trim()} ${String(driverName ?? '').trim()}`.trim()
+  if (!joined) return true
+  return VIRTUAL_PLACEHOLDER_PRINTER_RE.test(joined)
+}
+
+export interface LvDunPrintPolicyIndex {
+  groupById: Map<number, LvDunGroup>
+  mceById: Map<number, LvDunModuleEx>
+  compCtrlSetById: Map<number, number>
+  groupCtrlSetById: Map<number, number>
+  compPrintersById: Map<number, LvDunPrinterCtrl[]>
+  groupPrintersById: Map<number, LvDunPrinterCtrl[]>
+}
+
+export function buildLvDunPrintPolicyIndex(
+  snapshot: Pick<LvDunSnapshot, 'groups' | 'mce' | 'printerCtrlSets' | 'printerCtrls'>,
+): LvDunPrintPolicyIndex {
+  const groupById = new Map<number, LvDunGroup>()
+  for (const g of snapshot.groups || []) groupById.set(g.id, g)
+
+  const mceById = new Map<number, LvDunModuleEx>()
+  for (const m of snapshot.mce || []) mceById.set(m.id, m)
+
+  const compCtrlSetById = new Map<number, number>()
+  const groupCtrlSetById = new Map<number, number>()
+  for (const row of snapshot.printerCtrlSets || []) {
+    if (row.cid > 0 && row.cid !== 65535) {
+      compCtrlSetById.set(row.cid, row.ctrlSet)
+    } else if (row.gid > 0 && (row.cid === 65535 || row.cid === 0)) {
+      groupCtrlSetById.set(row.gid, row.ctrlSet)
+    }
+  }
+
+  const compPrintersById = new Map<number, LvDunPrinterCtrl[]>()
+  const groupPrintersById = new Map<number, LvDunPrinterCtrl[]>()
+  for (const row of snapshot.printerCtrls || []) {
+    if (row.cid > 0 && row.cid !== 65535) {
+      const list = compPrintersById.get(row.cid) || []
+      list.push(row)
+      compPrintersById.set(row.cid, list)
+    } else if (row.gid > 0 && (row.cid === 65535 || row.cid === 0)) {
+      const list = groupPrintersById.get(row.gid) || []
+      list.push(row)
+      groupPrintersById.set(row.gid, list)
+    }
+  }
+
+  return {
+    groupById,
+    mceById,
+    compCtrlSetById,
+    groupCtrlSetById,
+    compPrintersById,
+    groupPrintersById,
+  }
+}
+
+export function evaluateLvDunPrintControlStatus(
+  comp: Pick<LvDunComputer, 'id' | 'gid'> | undefined,
+  policy: LvDunPrintPolicyIndex,
+): PrintControlStatus {
+  if (!comp) return 'unmanaged'
+  const mod = policy.mceById.get(comp.id)
+  if (policy.mceById.size > 0) {
+    if (!mod || (mod.ld === 0 && mod.dk === 0 && mod.au === 0)) {
+      return 'unmanaged'
+    }
+  }
+  // 202 打印管理对应 DesktopModule bit 2；未开启打印管理模块视为允许打印
+  if (((mod?.dk ?? 0) & 2) === 0) {
+    return 'allowed'
+  }
+
+  // 计算机级策略优先覆盖组级策略
+  let effectiveCtrlSet: number | undefined
+  let effectivePrinters: LvDunPrinterCtrl[] = []
+  if (policy.compCtrlSetById.has(comp.id)) {
+    effectiveCtrlSet = policy.compCtrlSetById.get(comp.id)
+    effectivePrinters = policy.compPrintersById.get(comp.id) || []
+  } else {
+    // 沿 GroupInfo.ParentId 向上查找组级策略（ComputerId === 65535 || 0）
+    let curGid = comp.gid
+    const visited = new Set<number>()
+    while (curGid > 0 && !visited.has(curGid)) {
+      visited.add(curGid)
+      if (policy.groupCtrlSetById.has(curGid)) {
+        effectiveCtrlSet = policy.groupCtrlSetById.get(curGid)
+        effectivePrinters = policy.groupPrintersById.get(curGid) || []
+        break
+      }
+      const grp = policy.groupById.get(curGid)
+      if (!grp || grp.pid <= 0) break
+      curGid = grp.pid
+    }
+  }
+
+  if (effectiveCtrlSet === undefined || effectiveCtrlSet === 0) {
+    return 'allowed'
+  }
+  // CtrlSet & 8 为禁用网络打印
+  if ((effectiveCtrlSet & 8) !== 0) {
+    return 'restricted'
+  }
+  // CtrlSet === 64 为按打印机列表控制：若存在非虚拟打印机禁用规则(CtrlCode=1)则受限，否则（如仅 OneNote 占位覆盖放行）为允许
+  if (effectiveCtrlSet === 64) {
+    const hasRealBlockedPrinter = effectivePrinters.some(
+      (p) => p.ctrlCode === 1 && !isVirtualPlaceholderPrinter(p.printerName, p.driverName),
+    )
+    return hasRealBlockedPrinter ? 'restricted' : 'allowed'
+  }
+  return 'restricted'
+}
+
+export interface LvDunUsbDiffItem {
+  assetId: number
+  assetNo: string
+  oldStatus: UsbControlStatus
+  newStatus: UsbControlStatus
+  oldPrintStatus?: PrintControlStatus
+  newPrintStatus?: PrintControlStatus
+}
+
+export function computeItAssetUsbControlDiffs(
+  snapshot: LvDunSnapshot,
+  existingAssets: Array<Pick<ExistingItAssetRow, 'id' | 'asset_no' | 'lvdun_id' | 'mac_address' | 'usb_control_status' | 'print_control_status' | 'remark'>>,
+): {
+  total: number
+  diffs: LvDunUsbDiffItem[]
+  counts: { whitelist: number; allowed: number; unmanaged: number }
+  printCounts: { restricted: number; allowed: number; unmanaged: number }
+} {
+  const policy = buildLvDunUsbPolicyIndex(snapshot)
+  const printPolicy = buildLvDunPrintPolicyIndex(snapshot)
+  const hasPrintPolicyData = snapshot.printerCtrlSets !== undefined || snapshot.printerCtrls !== undefined
+  const isAuthorized = (cid: number): boolean => {
+    if (policy.mceById.size === 0) return true
+    const m = policy.mceById.get(cid)
+    return Boolean(m && (m.ld || m.dk || m.au))
+  }
+
+  const compById = new Map<number, LvDunComputer>()
+  const authorizedByMac = new Map<string, LvDunComputer>()
+  for (const c of snapshot.comps || []) {
+    compById.set(c.id, c)
+    if (isAuthorized(c.id)) {
+      const mac = normalizeMac(c.mac)
+      if (mac && !authorizedByMac.has(mac)) {
+        authorizedByMac.set(mac, c)
+      }
+    }
+  }
+
+  const diffs: LvDunUsbDiffItem[] = []
+  const counts = { whitelist: 0, allowed: 0, unmanaged: 0 }
+  const printCounts = { restricted: 0, allowed: 0, unmanaged: 0 }
+
+  for (const asset of existingAssets) {
+    const cidFromAsset = resolveExistingLvDunId(asset)
+    const assetMac = normalizeMac(asset.mac_address)
+    let comp: LvDunComputer | undefined
+    if (cidFromAsset !== null) {
+      comp = compById.get(cidFromAsset)
+    } else if (assetMac) {
+      comp = authorizedByMac.get(assetMac)
+    }
+
+    const targetStatus = evaluateLvDunUsbControlStatus(comp, policy)
+    if (targetStatus === 'whitelist') counts.whitelist += 1
+    else if (targetStatus === 'allowed') counts.allowed += 1
+    else counts.unmanaged += 1
+
+    const targetPrintStatus = evaluateLvDunPrintControlStatus(comp, printPolicy)
+    if (targetPrintStatus === 'restricted') printCounts.restricted += 1
+    else if (targetPrintStatus === 'allowed') printCounts.allowed += 1
+    else printCounts.unmanaged += 1
+
+    const oldStatus = normalizeUsbControlStatus(asset.usb_control_status)
+    const oldPrintStatus = normalizePrintControlStatus(asset.print_control_status)
+    const usbChanged = targetStatus !== oldStatus
+    const printChanged = hasPrintPolicyData && targetPrintStatus !== oldPrintStatus
+    if (usbChanged || printChanged) {
+      const item: LvDunUsbDiffItem = {
+        assetId: asset.id,
+        assetNo: asset.asset_no,
+        oldStatus,
+        newStatus: targetStatus,
+      }
+      if (hasPrintPolicyData) {
+        item.oldPrintStatus = oldPrintStatus
+        item.newPrintStatus = targetPrintStatus
+      }
+      diffs.push(item)
+    }
+  }
+
+  return {
+    total: existingAssets.length,
+    diffs,
+    counts,
+    printCounts,
+  }
+}
+
 export function buildLvDunSyncPlan(
   snapshot: LvDunSnapshot,
   existingAssets: ExistingItAssetRow[],
@@ -417,8 +744,11 @@ export function buildLvDunSyncPlan(
   const lastById = new Map<number, string>()
   for (const c of snapshot.clast) lastById.set(c.id, String(c.lot || '').trim())
 
-  const mceById = new Map<number, LvDunModuleEx>()
-  for (const m of snapshot.mce) mceById.set(m.id, m)
+  const usbPolicy = buildLvDunUsbPolicyIndex(snapshot)
+  const printPolicy = buildLvDunPrintPolicyIndex(snapshot)
+  const hasUsbPolicyData = snapshot.driverBlocks !== undefined || snapshot.moduleFilters !== undefined
+  const hasPrintPolicyData = snapshot.printerCtrlSets !== undefined || snapshot.printerCtrls !== undefined
+  const mceById = usbPolicy.mceById
 
   const isAuthorized = (cid: number): boolean => {
     if (mceById.size === 0) return true
@@ -485,7 +815,43 @@ export function buildLvDunSyncPlan(
       continue
     }
 
-    if (!comp || !isAuthorized(comp.id)) continue
+    if (!comp || !isAuthorized(comp.id)) {
+      if (hasUsbPolicyData || hasPrintPolicyData) {
+        const oldUsbControlStatus = normalizeUsbControlStatus(asset.usb_control_status)
+        const oldPrintControlStatus = normalizePrintControlStatus(asset.print_control_status)
+        const usbDiff = hasUsbPolicyData && oldUsbControlStatus !== 'unmanaged'
+        const printDiff = hasPrintPolicyData && oldPrintControlStatus !== 'unmanaged'
+        if (usbDiff || printDiff) {
+          const curUserName = String(asset.user_name || '').trim()
+          const curUserUserid = String(asset.user_userid || '').trim()
+          const curUseDept = String(asset.use_dept || '').trim()
+          updates.push({
+            assetId: asset.id,
+            assetNo: asset.asset_no,
+            assetName: asset.asset_name,
+            brand: String(asset.brand || '').trim(),
+            model: String(asset.model || '').trim(),
+            ipAddress: String(asset.ip_address || '').trim(),
+            macAddress: assetMac,
+            lvdunId: 0,
+            lvdunNick: '',
+            lvdunGroup: '',
+            oldUserName: curUserName,
+            oldUserUserid: curUserUserid,
+            oldUseDept: curUseDept,
+            newUserName: curUserName,
+            newUserUserid: curUserUserid,
+            newUseDept: curUseDept,
+            oldUsbControlStatus,
+            newUsbControlStatus: hasUsbPolicyData ? 'unmanaged' : oldUsbControlStatus,
+            oldPrintControlStatus,
+            newPrintControlStatus: hasPrintPolicyData ? 'unmanaged' : oldPrintControlStatus,
+            printCount: Number(asset.print_count || 0),
+          })
+        }
+      }
+      continue
+    }
     matchedAssetIds.add(asset.id)
     matchedCids.add(comp.id)
 
@@ -503,6 +869,10 @@ export function buildLvDunSyncPlan(
     const oldUserName = String(asset.user_name || '').trim()
     const oldUserUserid = String(asset.user_userid || '').trim()
     const oldUseDept = String(asset.use_dept || '').trim()
+    const oldUsbControlStatus = normalizeUsbControlStatus(asset.usb_control_status)
+    const targetUsbControlStatus = evaluateLvDunUsbControlStatus(comp, usbPolicy)
+    const oldPrintControlStatus = normalizePrintControlStatus(asset.print_control_status)
+    const targetPrintControlStatus = evaluateLvDunPrintControlStatus(comp, printPolicy)
 
     // 若解析出的新使用人与新部门都为空，或与现有值完全一致，则不产生差异
     const targetUserName = resolved.userName
@@ -511,9 +881,11 @@ export function buildLvDunSyncPlan(
 
     const userChanged = targetUserName !== oldUserName || targetUserUserid !== oldUserUserid
     const deptChanged = targetUseDept !== oldUseDept
+    const usbChanged = hasUsbPolicyData && targetUsbControlStatus !== oldUsbControlStatus
+    const printChanged = hasPrintPolicyData && targetPrintControlStatus !== oldPrintControlStatus
 
-    // 如果原本是公用机/未分配人名，且绿盾也没给有效人名，仅跳过无意义变更
-    if (!userChanged && !deptChanged) continue
+    // 如果原本是公用机/未分配人名，且绿盾也没给有效人名，且 USB/打印状态也未变，仅跳过无意义变更
+    if (!userChanged && !deptChanged && !usbChanged && !printChanged) continue
 
     updates.push({
       assetId: asset.id,
@@ -532,6 +904,10 @@ export function buildLvDunSyncPlan(
       newUserName: targetUserName,
       newUserUserid: targetUserUserid,
       newUseDept: targetUseDept,
+      oldUsbControlStatus,
+      newUsbControlStatus: hasUsbPolicyData ? targetUsbControlStatus : oldUsbControlStatus,
+      oldPrintControlStatus,
+      newPrintControlStatus: hasPrintPolicyData ? targetPrintControlStatus : oldPrintControlStatus,
       printCount: Number(asset.print_count || 0),
     })
   }
@@ -599,6 +975,8 @@ export function buildLvDunSyncPlan(
       osVersion,
       ipAddress: String(comp.ip || '').trim().slice(0, 64),
       macAddress: mac,
+      usbControlStatus: hasUsbPolicyData ? evaluateLvDunUsbControlStatus(comp, usbPolicy) : 'unknown',
+      printControlStatus: hasPrintPolicyData ? evaluateLvDunPrintControlStatus(comp, printPolicy) : 'unknown',
       remark: '',
     })
   }
@@ -660,6 +1038,10 @@ foreach($f in (Get-ChildItem "$dc\\Repository\\2001-01-01\\assetinfo" -Filter "a
   cp=[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\ComputerInfo.db"))
   cl=[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\Computer_LastInfo.db"))
   mc=if(Test-Path "$rp\\module_computerex.db"){[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\module_computerex.db"))}else{""}
+  db=if(Test-Path "$rp\\DriverBlock.db"){[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\DriverBlock.db"))}else{""}
+  mf=if(Test-Path "$rp\\ModuleFilter.db"){[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\ModuleFilter.db"))}else{""}
+  pcs=if(Test-Path "$rp\\PrinterCtrlSet.db"){[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\PrinterCtrlSet.db"))}else{""}
+  pc=if(Test-Path "$rp\\PrinterCtrl.db"){[Convert]::ToBase64String([IO.File]::ReadAllBytes("$rp\\PrinterCtrl.db"))}else{""}
   hw=$hw
 }|ConvertTo-Json -Depth 6 -Compress
 `.trim()
@@ -733,6 +1115,10 @@ export async function fetchLvDunSnapshotViaSsh(): Promise<LvDunSnapshot> {
     cp: string
     cl: string
     mc?: string
+    db?: string
+    mf?: string
+    pcs?: string
+    pc?: string
     hw?: Record<string, Record<string, Array<{ r: number; v: string }>>>
   }
 
@@ -776,8 +1162,48 @@ export async function fetchLvDunSnapshotViaSsh(): Promise<LvDunSnapshot> {
         { name: 'au', type: 1, size: 4 },
       ])
     : []
+  const driverBlocks = payload.db
+    ? decodeTrDb<LvDunDriverBlock>(Buffer.from(payload.db, 'base64'), [
+        { name: 'gid', type: 1, size: 4 },
+        { name: 'cid', type: 1, size: 4 },
+        { name: 'driverType', type: 1, size: 4 },
+        { name: 'controlCode', type: 1, size: 4 },
+        { name: null, type: 1, size: 4 },
+        { name: null, type: 1, size: 4 },
+        { name: null, type: 3, size: 20 },
+        { name: null, type: 3, size: 20 },
+      ])
+    : []
+  const moduleFilters = payload.mf
+    ? decodeTrDb<LvDunModuleFilter>(Buffer.from(payload.mf, 'base64'), [
+        { name: 'gid', type: 1, size: 4 },
+        { name: 'cid', type: 1, size: 4 },
+        { name: 'moduleId', type: 1, size: 4 },
+        { name: null, type: 1, size: 4 },
+      ])
+    : []
+  const printerCtrlSets = payload.pcs
+    ? decodeTrDb<LvDunPrinterCtrlSet>(Buffer.from(payload.pcs, 'base64'), [
+        { name: 'gid', type: 1, size: 4 },
+        { name: 'cid', type: 1, size: 4 },
+        { name: 'ctrlSet', type: 1, size: 4 },
+        { name: null, type: 1, size: 4 },
+        { name: null, type: 3, size: 20 },
+        { name: null, type: 3, size: 20 },
+        { name: null, type: 1, size: 4 },
+      ])
+    : []
+  const printerCtrls = payload.pc
+    ? decodeTrDb<LvDunPrinterCtrl>(Buffer.from(payload.pc, 'base64'), [
+        { name: 'gid', type: 1, size: 4 },
+        { name: 'cid', type: 1, size: 4 },
+        { name: 'ctrlCode', type: 1, size: 4 },
+        { name: 'printerName', type: 3, size: 50 },
+        { name: 'driverName', type: 3, size: 40 },
+      ])
+    : []
 
-  return { groups, comps, clast, mce, hw: payload.hw || {} }
+  return { groups, comps, clast, mce, driverBlocks, moduleFilters, printerCtrlSets, printerCtrls, hw: payload.hw || {} }
 }
 
 function hasAnySyncPerm(session: AuthSession): boolean {
@@ -815,7 +1241,7 @@ export async function previewItAssetLvDunSync(event: H3Event) {
       fetchLvDunSnapshotViaSsh(),
       pool.query<RowDataPacket[]>(
         mysqlQueryOptions(
-          `SELECT id, asset_no, asset_name, device_type, brand, model, use_dept, user_userid, user_name, status, ip_address, mac_address, lvdun_id, print_count, remark
+          `SELECT id, asset_no, asset_name, device_type, brand, model, use_dept, user_userid, user_name, status, ip_address, mac_address, lvdun_id, usb_control_status, print_control_status, print_count, remark
            FROM tk_it_asset ORDER BY asset_no ASC`,
         ),
       ),
@@ -876,6 +1302,10 @@ export async function applyItAssetLvDunSync(event: H3Event) {
         const newUseDept = nullableLimitedText(item?.newUseDept, 100)
         const rawLvDunId = Number(item?.lvdunId)
         const lvdunId = Number.isSafeInteger(rawLvDunId) && rawLvDunId > 0 ? rawLvDunId : null
+        const rawUsb = String(item?.newUsbControlStatus ?? '').trim().toLowerCase()
+        const newUsbStatus = USB_CONTROL_STATUS_SET.has(rawUsb as UsbControlStatus) ? (rawUsb as UsbControlStatus) : null
+        const rawPrint = String(item?.newPrintControlStatus ?? '').trim().toLowerCase()
+        const newPrintStatus = PRINT_CONTROL_STATUS_SET.has(rawPrint as PrintControlStatus) ? (rawPrint as PrintControlStatus) : null
 
         const [res]: any = await connection.query(
           mysqlQueryOptions(`
@@ -884,12 +1314,14 @@ export async function applyItAssetLvDunSync(event: H3Event) {
                 user_name = ?,
                 use_dept = ?,
                 lvdun_id = COALESCE(lvdun_id, ?),
+                usb_control_status = COALESCE(?, usb_control_status),
+                print_control_status = COALESCE(?, print_control_status),
                 updated_by_id = ?,
                 updated_by_name = ?
             WHERE id = ?
             LIMIT 1
           `),
-          [newUserUserid, newUserName, newUseDept, lvdunId, session.userId, operator, assetId],
+          [newUserUserid, newUserName, newUseDept, lvdunId, newUsbStatus, newPrintStatus, session.userId, operator, assetId],
         )
         if (Number(res?.affectedRows || 0) > 0) updatedCount += 1
       }
@@ -909,14 +1341,16 @@ export async function applyItAssetLvDunSync(event: H3Event) {
         const deviceType = String(item?.deviceType || 'desktop') === 'laptop' ? 'laptop' : 'desktop'
         const rawLvDunId = Number(item?.lvdunId)
         const lvdunId = Number.isSafeInteger(rawLvDunId) && rawLvDunId > 0 ? rawLvDunId : null
+        const usbControlStatus = normalizeUsbControlStatus(item?.usbControlStatus)
+        const printControlStatus = normalizePrintControlStatus(item?.printControlStatus)
         await connection.query(
           mysqlQueryOptions(`
             INSERT INTO tk_it_asset (
               asset_no, asset_name, device_type, brand, model, serial_no,
               use_dept, user_userid, user_name, status,
-              cpu_spec, memory_spec, disk_spec, os_version, ip_address, mac_address, lvdun_id,
+              cpu_spec, memory_spec, disk_spec, os_version, ip_address, mac_address, lvdun_id, usb_control_status, print_control_status,
               remark, created_by_id, created_by_name, updated_by_id, updated_by_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_use', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_use', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `),
           [
             assetNo,
@@ -935,6 +1369,8 @@ export async function applyItAssetLvDunSync(event: H3Event) {
             nullableLimitedText(item?.ipAddress, 64),
             mac || null,
             lvdunId,
+            usbControlStatus,
+            printControlStatus,
             nullableLimitedText(item?.remark, 500),
             session.userId,
             operator,
@@ -954,10 +1390,13 @@ export async function applyItAssetLvDunSync(event: H3Event) {
           )
           disabledCount = Number(res?.affectedRows || 0)
         } else {
+          const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
           const [res]: any = await connection.query(
             mysqlQueryOptions(`
               UPDATE tk_it_asset
               SET status = 'idle',
+                  usb_control_status = 'unmanaged',
+                  print_control_status = 'unmanaged',
                   updated_by_id = ?,
                   updated_by_name = ?,
                   remark = LEFT(CONCAT(IFNULL(remark, ''), CASE WHEN IFNULL(remark, '') = '' THEN '' ELSE ' | ' END, ?), 500)
@@ -985,4 +1424,108 @@ export async function applyItAssetLvDunSync(event: H3Event) {
     },
     '执行绿盾同步失败',
   )
+}
+
+export interface LvDunUsbSyncResult {
+  total: number
+  updated: number
+  unchanged: number
+  counts: { whitelist: number; allowed: number; unmanaged: number }
+  printCounts: { restricted: number; allowed: number; unmanaged: number }
+  dryRun: boolean
+  skippedByLock?: boolean
+  fetchedAt: string
+}
+
+const USB_SYNC_LOCK_NAME = 'ctk_it_asset_usb_sync'
+
+/**
+ * 纯静默刷新 IT 资产的 usb_control_status 与 print_control_status（供每日定时任务及手动任务页调用）。
+ * 严格约束：只更新这两个绿盾只读管控列，绝不增删资产，绝不修改使用人、部门、MAC、IP 等其他字段。
+ */
+export async function syncItAssetUsbControlStatusOnly(
+  options: { dryRun?: boolean } = {},
+): Promise<LvDunUsbSyncResult> {
+  const dryRun = Boolean(options.dryRun)
+  const pool = getMysqlPool()
+  const connection = await pool.getConnection()
+  let lockAcquired = false
+
+  try {
+    const [lockRows] = await connection.query<RowDataPacket[]>(
+      mysqlQueryOptions('SELECT GET_LOCK(?, 0) AS locked'),
+      [USB_SYNC_LOCK_NAME],
+    )
+    lockAcquired = Number(lockRows[0]?.locked || 0) === 1
+    if (!lockAcquired) {
+      return {
+        total: 0,
+        updated: 0,
+        unchanged: 0,
+        counts: { whitelist: 0, allowed: 0, unmanaged: 0 },
+        printCounts: { restricted: 0, allowed: 0, unmanaged: 0 },
+        dryRun,
+        skippedByLock: true,
+        fetchedAt: new Date().toISOString(),
+      }
+    }
+
+    const [snapshot, [assetRows]] = await Promise.all([
+      fetchLvDunSnapshotViaSsh(),
+      connection.query<RowDataPacket[]>(
+        mysqlQueryOptions(
+          `SELECT id, asset_no, lvdun_id, mac_address, usb_control_status, print_control_status, remark
+           FROM tk_it_asset ORDER BY id ASC`,
+        ),
+      ),
+    ])
+
+    const { total, diffs, counts, printCounts } = computeItAssetUsbControlDiffs(
+      snapshot,
+      assetRows as unknown as ExistingItAssetRow[],
+    )
+
+    let updated = 0
+    if (!dryRun && diffs.length > 0) {
+      await connection.beginTransaction()
+      try {
+        for (const diff of diffs) {
+          const [res]: any = await connection.query(
+            mysqlQueryOptions(
+              `UPDATE tk_it_asset
+               SET usb_control_status = ?,
+                   print_control_status = COALESCE(?, print_control_status)
+               WHERE id = ?
+               LIMIT 1`,
+            ),
+            [diff.newStatus, diff.newPrintStatus ?? null, diff.assetId],
+          )
+          if (Number(res?.affectedRows || 0) > 0) updated += 1
+        }
+        await connection.commit()
+      } catch (err) {
+        try { await connection.rollback() } catch {}
+        throw err
+      }
+    } else {
+      updated = diffs.length
+    }
+
+    return {
+      total,
+      updated,
+      unchanged: Math.max(0, total - diffs.length),
+      counts,
+      printCounts,
+      dryRun,
+      fetchedAt: new Date().toISOString(),
+    }
+  } finally {
+    if (lockAcquired) {
+      try {
+        await connection.query(mysqlQueryOptions('SELECT RELEASE_LOCK(?)'), [USB_SYNC_LOCK_NAME])
+      } catch {}
+    }
+    connection.release()
+  }
 }

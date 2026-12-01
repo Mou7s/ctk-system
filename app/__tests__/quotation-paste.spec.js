@@ -9,6 +9,55 @@ describe('quotation Excel paste parser', () => {
     ])
   })
 
+  it('keeps Excel quoted multiline cells on the same row without stray quotes', () => {
+    const clipboard = [
+      'WEEN\tBT151S-650LTN',
+      '"LF\r\nWEEN"\t"SV6016R2TP\r\nTYN16-600CT"',
+      '"LF\r\nWEEN"\t"SV6016L2TP\r\nTYN16Y-600CT"',
+      'LF\tSJ6020R2TP',
+      '',
+    ].join('\r\n')
+
+    expect(parseQuotationPasteGrid(clipboard)).toEqual([
+      ['WEEN', 'BT151S-650LTN'],
+      ['LF WEEN', 'SV6016R2TP TYN16-600CT'],
+      ['LF WEEN', 'SV6016L2TP TYN16Y-600CT'],
+      ['LF', 'SJ6020R2TP'],
+    ])
+  })
+
+  it('unescapes Excel doubled quotes and preserves mid-cell quotes in unquoted text', () => {
+    const clipboard = '"12"" display"\t"A ""B"" C"\n12" pipe\t100\n'
+    expect(parseQuotationPasteGrid(clipboard)).toEqual([
+      ['12" display', 'A "B" C'],
+      ['12" pipe', '100'],
+    ])
+  })
+
+  it('applies pasted multiline cells to the target columns without shifting subsequent rows', () => {
+    const columns = [{ key: 'application' }, { key: 'manufacturer' }, { key: 'manufacturerMpn' }]
+    const existing = [
+      { application: 'App1', manufacturer: '', manufacturerMpn: '' },
+      { application: 'App2', manufacturer: '', manufacturerMpn: '' },
+      { application: 'App3', manufacturer: '', manufacturerMpn: '' },
+    ]
+    const clipboard = 'WEEN\tBT151S-650LTN\r\n"LF\r\nWEEN"\t"SV6016R2TP\r\nTYN16-600CT"\r\nLF\tSJ6020R2TP\r\n'
+    const lines = applyQuotationPasteGrid(
+      existing,
+      parseQuotationPasteGrid(clipboard),
+      columns,
+      0,
+      1,
+      () => ({ application: '', manufacturer: '', manufacturerMpn: '' }),
+    )
+
+    expect(lines).toEqual([
+      { application: 'App1', manufacturer: 'WEEN', manufacturerMpn: 'BT151S-650LTN' },
+      { application: 'App2', manufacturer: 'LF WEEN', manufacturerMpn: 'SV6016R2TP TYN16-600CT' },
+      { application: 'App3', manufacturer: 'LF', manufacturerMpn: 'SJ6020R2TP' },
+    ])
+  })
+
   it('writes the first copied cell into the selected first table column', () => {
     const columns = [{ key: 'quoteTo' }, { key: 'endUser' }]
     const lines = applyQuotationPasteGrid(

@@ -18,3 +18,4 @@ export const getQuotationAnalysisExportUrl = (...args) => tkApi.getQuotationAnal
 
 export const checkQuotationPrices = (...args) => tkApi.checkQuotationPrices(...args)
 export const checkQuotationEndUserConflict = (...args) => tkApi.checkQuotationEndUserConflict(...args)
+export const listQuotationEndUserOptions = (...args) => tkApi.listQuotationEndUserOptions(...args)

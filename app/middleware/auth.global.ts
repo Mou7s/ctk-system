@@ -50,7 +50,9 @@ export default defineNuxtRouteMiddleware(async (to, from) => {
       const staticRoute = findStaticRoute(to.path);
       const routeTitle = staticRoute?.meta?.title || to.meta.title;
       if (routeTitle) {
-        useSettingsStore().setTitle(routeTitle as string);
+        useSettingsStore().setTitle(routeTitle as string, {
+          isDemo: userStore.demo === true,
+        });
       }
       if (to.path === "/login") {
         finish();

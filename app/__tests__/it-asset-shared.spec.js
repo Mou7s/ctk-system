@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   IT_ASSET_LABEL_SPEC,
+  IT_ASSET_PRINT_STATUSES,
+  IT_ASSET_USB_STATUSES,
   buildItAssetLabelRows,
   buildItAssetPrintHtml,
   buildItAssetQrPayload,
   formatItAssetHardwareSummary,
   formatItAssetLabelFields,
   formatItAssetModelText,
+  getItAssetPrintStatusMeta,
+  getItAssetUsbStatusMeta,
   normalizeItAssetTopReserveMm,
 } from '../packages/shared/index.js'
 
@@ -193,5 +197,105 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     expect(html).toContain('<header class="label-header">')
     expect(html).toContain('示例测试公司 &amp; Co')
     expect(html).toContain('<span class="asset-badge">IT 固定资产</span>')
+  })
+
+  it('maps 4-state USB control status metadata and falls back to unknown for empty or unrecognized values', () => {
+    expect(IT_ASSET_USB_STATUSES.map((item) => [item.value, item.label, item.color])).toEqual([
+      ['whitelist', '白名单限制', 'success'],
+      ['allowed', '已放行', 'warning'],
+      ['unmanaged', '未纳管', 'neutral'],
+      ['unknown', '未同步', 'neutral'],
+    ])
+
+    expect(getItAssetUsbStatusMeta('whitelist')).toMatchObject({
+      value: 'whitelist',
+      label: '白名单限制',
+      color: 'success',
+    })
+    expect(getItAssetUsbStatusMeta('allowed')).toMatchObject({
+      value: 'allowed',
+      label: '已放行',
+      color: 'warning',
+    })
+    expect(getItAssetUsbStatusMeta('unmanaged')).toMatchObject({
+      value: 'unmanaged',
+      label: '未纳管',
+      color: 'neutral',
+    })
+    expect(getItAssetUsbStatusMeta('unknown')).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetUsbStatusMeta('')).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetUsbStatusMeta(null)).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetUsbStatusMeta(undefined)).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetUsbStatusMeta('unexpected')).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+  })
+
+  it('maps 4-state print control status metadata and falls back to unknown for empty or unrecognized values', () => {
+    expect(IT_ASSET_PRINT_STATUSES.map((item) => [item.value, item.label, item.color])).toEqual([
+      ['restricted', '禁用网络打印', 'warning'],
+      ['allowed', '允许打印', 'success'],
+      ['unmanaged', '未纳管', 'neutral'],
+      ['unknown', '未同步', 'neutral'],
+    ])
+
+    expect(getItAssetPrintStatusMeta('restricted')).toMatchObject({
+      value: 'restricted',
+      label: '禁用网络打印',
+      color: 'warning',
+    })
+    expect(getItAssetPrintStatusMeta('allowed')).toMatchObject({
+      value: 'allowed',
+      label: '允许打印',
+      color: 'success',
+    })
+    expect(getItAssetPrintStatusMeta('unmanaged')).toMatchObject({
+      value: 'unmanaged',
+      label: '未纳管',
+      color: 'neutral',
+    })
+    expect(getItAssetPrintStatusMeta('unknown')).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetPrintStatusMeta('')).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetPrintStatusMeta(null)).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetPrintStatusMeta(undefined)).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
+    expect(getItAssetPrintStatusMeta('unexpected')).toMatchObject({
+      value: 'unknown',
+      label: '未同步',
+      color: 'neutral',
+    })
   })
 })

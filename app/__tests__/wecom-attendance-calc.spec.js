@@ -2,10 +2,12 @@ import * as XLSX from 'xlsx-js-style'
 import { describe, expect, it } from 'vitest'
 import {
   analyzeWorkshopShift,
+  buildOfficeDayPunchDetails,
   classifyCalendarDay,
   countExpectedWorkdays,
   defaultFinanceGroupForWecomGroup,
   formatOfficeExceptions,
+  reconcileOfficeNoonEarlyPunch,
 } from '../../server/utils/wecom-attendance-calc'
 import { buildWecomAttendanceWorkbook } from '../../server/utils/wecom-attendance-export'
 
@@ -175,6 +177,73 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
     expect(exOverHour.earlyOver10Count).toBe(0)
   })
 
+  it('reconciles historical office noon early punches (12:15~12:44) that caused false 13:30 missing-punch and 5h hours', () => {
+    const ymd = '2026-11-26'
+    const makeRaw = (mTime, nTime, eTime, miss1330 = true) => [
+      { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, mTime), sch_checkin_time: ts(ymd, '08:00:00') },
+      { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, nTime), sch_checkin_time: ts(ymd, '12:00:00') },
+      miss1330
+        ? { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') }
+        : { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '13:10:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+      { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, eTime), sch_checkin_time: ts(ymd, '17:30:00') },
+    ]
+
+    // 1. Typical case: 07:52 / 12:26 / 17:33 -> clears missing punch and restores 8h
+    const ok = reconcileOfficeNoonEarlyPunch({
+      ymd,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: makeRaw('07:52:03', '12:26:40', '17:33:46'),
+      rawWorkH: 5,
+      stdWorkH: 8,
+    })
+    expect(ok.reconciled).toBe(true)
+    expect(ok.rawWorkH).toBe(8)
+    expect(formatOfficeExceptions(ok.exceptionInfos).status).toBe('正常')
+    expect(ok.punchesText).toBe('07:52:03 / 12:26:40 / 17:33:46')
+
+    // 2. Noon early punch WITH morning late 15m -> clears missing punch, keeps late 15m, restores 7.75h
+    const withLate = reconcileOfficeNoonEarlyPunch({
+      ymd,
+      exceptionInfos: [
+        { exception: 1, count: 1, duration: 15 * 60 },
+        { exception: 3, count: 1 },
+      ],
+      rawPunches: makeRaw('08:15:00', '12:20:00', '17:32:00'),
+      rawWorkH: 4.75,
+      stdWorkH: 8,
+    })
+    expect(withLate.reconciled).toBe(true)
+    expect(withLate.rawWorkH).toBe(7.75)
+    const lateEx = formatOfficeExceptions(withLate.exceptionInfos)
+    expect(lateEx.status).toBe('迟到15分')
+    expect(lateEx.hasOtherAnomaly).toBe(false)
+
+    // 3. Noon punch at 12:08 (<12:15) -> genuine lunch-out punch, do NOT reconcile
+    const tooEarly = reconcileOfficeNoonEarlyPunch({
+      ymd,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: makeRaw('07:55:00', '12:08:00', '17:31:00'),
+      rawWorkH: 5,
+      stdWorkH: 8,
+    })
+    expect(tooEarly.reconciled).toBe(false)
+    expect(tooEarly.rawWorkH).toBe(5)
+    expect(formatOfficeExceptions(tooEarly.exceptionInfos).status).toBe('缺卡1次')
+
+    // 4. Already calibrated in WeCom raw checkindata (4 full valid punches) while historical daydata still lags
+    const calibratedLag = reconcileOfficeNoonEarlyPunch({
+      ymd,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: makeRaw('07:52:03', '12:26:40', '17:33:46', false),
+      rawWorkH: 5,
+      stdWorkH: 8,
+    })
+    expect(calibratedLag.reconciled).toBe(true)
+    expect(calibratedLag.rawWorkH).toBe(8)
+    expect(formatOfficeExceptions(calibratedLag.exceptionInfos).status).toBe('正常')
+    expect(calibratedLag.punchesText).toBe('07:52:03 / 12:26:40 / 13:10:00 / 17:33:46')
+  })
+
   it('builds the 27-column finance Excel workbook with merged title and pure numeric totals', () => {
     const report = {
       meta: {
@@ -327,5 +396,132 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
     expect(totalRow[22]).toBe(8) // paidLeaveHours
     expect(totalRow[23]).toBe(1) // absentDays
     expect(totalRow[25]).toBe(1) // anomalyDays
+  })
+
+  it('builds office day punch details, missingSlotsText, noon reconciliation, and fallback punchesText', () => {
+    const ymd = '2026-11-26'
+
+    // 1. Out-of-order raw punches with late, location anomaly, and 2 missing slots
+    const mixed = buildOfficeDayPunchDetails({
+      ymd,
+      rawPunches: [
+        { checkin_type: '下班打卡', exception_type: '地点异常', checkin_time: ts(ymd, '17:32:10'), sch_checkin_time: ts(ymd, '17:30:00'), notes: '外出拜访' },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '08:12:05'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '12:00:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+      ],
+    })
+    expect(mixed.missingSlotsText).toBe('12:00下班缺卡、13:30上班缺卡')
+    expect(mixed.punchesText).toBe('08:12:05 / 17:32:10')
+    expect(mixed.allPunches.map((p) => [p.schTime, p.time, p.status, p.label])).toEqual([
+      ['08:00', '08:12:05', 'late', '迟到'],
+      ['12:00', '', 'missing', '缺卡'],
+      ['13:30', '', 'missing', '缺卡'],
+      ['17:30', '17:32:10', 'anomaly', '地点异常'],
+    ])
+    expect(mixed.allPunches[3].note).toBe('外出拜访')
+
+    // 2. Noon early punch reconciled (unpatched 13:30 missing cleared)
+    const reconciled = buildOfficeDayPunchDetails({
+      ymd,
+      noonReconciled: true,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:52:03'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:26:40'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:33:46'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(reconciled.missingSlotsText).toBe('')
+    expect(reconciled.punchesText).toBe('07:52:03 / 12:26:40 / 17:33:46')
+    expect(reconciled.allPunches[1].note).toContain('12:15~12:44已校准')
+    expect(reconciled.allPunches[2]).toMatchObject({
+      schTime: '13:30',
+      time: '',
+      status: 'normal',
+      label: '已校准',
+    })
+    expect(reconciled.allPunches[2].note).toContain('自动校准')
+
+    // 3. Fallback when rawPunches is empty
+    const fallback = buildOfficeDayPunchDetails({
+      ymd,
+      rawPunches: [],
+      fallbackEarliest: '07:58:00',
+      fallbackLatest: '17:35:00',
+    })
+    expect(fallback.allPunches).toEqual([])
+    expect(fallback.missingSlotsText).toBe('')
+    expect(fallback.punchesText).toBe('07:58:00 ~ 17:35:00')
+  })
+
+  it('populates workshop allPunches (with next-day prefix) and missingSlotsText, and exports missingSlotsText in Sheet 2 & 3', () => {
+    const singlePunch = analyzeWorkshopShift(33, [ts('2026-11-09', '07:55:00')], { financeGroup: '时薪' })
+    expect(singlePunch.missingSlotsText).toBe('仅1次打卡(缺配对下班/上班卡)')
+    expect(singlePunch.allPunches).toEqual([
+      { time: '07:55:00', schTime: '', checkinType: '打卡', status: 'normal', label: '正常', note: '' },
+    ])
+
+    const nightShift = analyzeWorkshopShift(33, [ts('2026-11-09', '19:48:00'), ts('2026-11-10', '07:05:00')], {
+      financeGroup: '时薪',
+    })
+    expect(nightShift.missingSlotsText).toBe('')
+    expect(nightShift.allPunches).toEqual([
+      { time: '19:48:00', schTime: '', checkinType: '打卡', status: 'normal', label: '正常', note: '' },
+      { time: '次07:05:00', schTime: '', checkinType: '打卡', status: 'normal', label: '正常', note: '' },
+    ])
+
+    const anomalyRow = {
+      userid: 'u2',
+      employeeCode: '001206',
+      name: '李四',
+      dept: '财务部',
+      groupid: 22,
+      groupName: '办公室不加班',
+      financeGroup: '月薪',
+      calcMode: '企微规则',
+      date: '2026-11-26',
+      shiftType: '固定班',
+      punchCount: 3,
+      punchesText: '07:55:12 / 12:05:33 / 17:32:10',
+      missingSlotsText: '13:30上班缺卡',
+      allPunches: [],
+      rawHours: 5,
+      regularHours: 5,
+      weekdayOvertimeHours: 0,
+      weekendOvertimeHours: 0,
+      holidayOvertimeHours: 0,
+      overtimeHours: 0,
+      lateMinutes: 0,
+      earlyMinutes: 0,
+      absentDays: 0,
+      nightAllowance: 0,
+      nightAllowanceNote: '',
+      leaveText: '',
+      status: '缺卡1次',
+    }
+    const wb = buildWecomAttendanceWorkbook({
+      meta: { startDate: '2026-11-01', endDate: '2026-11-30', scope: 'all', generatedAt: '2026-11-27T00:00:00Z', totalEmployees: 0 },
+      summary: {
+        employeeCount: 0, workshopCount: 0, officeCount: 0,
+        totalRegularHours: 0, totalWeekdayOvertimeHours: 0, totalWeekendOvertimeHours: 0,
+        totalHolidayOvertimeHours: 0, totalOvertimeHours: 0, totalNightAllowanceCount: 0,
+        totalNightAllowanceMissCount: 0, totalLeaveCount: 0, totalBukaCount: 0,
+        totalAbsentDays: 0, totalAnomalyDays: 1,
+      },
+      employees: [],
+      dailyDetails: [anomalyRow],
+      anomalies: [anomalyRow],
+    })
+
+    const aoa2 = XLSX.utils.sheet_to_json(wb.Sheets['每日考勤明细'], { header: 1 })
+    const s2MissIdx = aoa2[0].indexOf('漏卡明细')
+    expect(s2MissIdx).toBeGreaterThan(-1)
+    expect(aoa2[1][s2MissIdx]).toBe('13:30上班缺卡')
+
+    const aoa3 = XLSX.utils.sheet_to_json(wb.Sheets['漏卡与异常待核'], { header: 1 })
+    const s3MissIdx = aoa3[0].indexOf('漏卡明细')
+    expect(s3MissIdx).toBeGreaterThan(-1)
+    expect(aoa3[1][s3MissIdx]).toBe('13:30上班缺卡')
   })
 })

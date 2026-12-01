@@ -88,6 +88,8 @@ describe('IT asset Excel template, import parser and export workbook', () => {
         location: 'A栋3楼',
         purchaseDate: '2026-03-15',
         status: 'in_use',
+        usbControlStatus: 'whitelist',
+        printControlStatus: 'restricted',
         cpuSpec: 'i5-13400',
         memorySpec: '16GB',
         diskSpec: '512GB SSD',
@@ -111,6 +113,8 @@ describe('IT asset Excel template, import parser and export workbook', () => {
         location: 'A栋3楼研发区东侧工位',
         purchaseDate: '2026-04-01',
         status: 'idle',
+        usbControlStatus: 'allowed',
+        printControlStatus: 'allowed',
         cpuSpec: 'AMD Ryzen 5 5600GT with Radeon Graphics 3.60GHz 6核12线程处理器',
         memorySpec: '32GB',
         diskSpec: '1TB NVMe SSD',
@@ -132,6 +136,8 @@ describe('IT asset Excel template, import parser and export workbook', () => {
         location: 'B栋2楼',
         purchaseDate: '2025-11-10',
         status: 'repair',
+        usbControlStatus: 'unmanaged',
+        printControlStatus: 'unmanaged',
         cpuSpec: 'i7-1355U',
         memorySpec: '16GB',
         diskSpec: '512GB SSD',
@@ -199,12 +205,48 @@ describe('IT asset Excel template, import parser and export workbook', () => {
     expect(sheet.K5.s.fill.fgColor.rgb).toBe('FFE2E8F0')
     expect(sheet.K5.s.font.color.rgb).toBe('FF475569')
 
+    // USB控制列 (L列，index 11) 中文标签与语义配色：白名单限制绿 / 已放行黄 / 未纳管灰 / 未同步浅灰
+    expect(sheet.L1.v).toBe('USB控制')
+    expect([sheet.L2.v, sheet.L3.v, sheet.L4.v, sheet.L5.v]).toEqual([
+      '白名单限制',
+      '已放行',
+      '未纳管',
+      '未同步',
+    ])
+    expect(sheet.L2.s.fill.fgColor.rgb).toBe('FFDCFCE7')
+    expect(sheet.L2.s.font.color.rgb).toBe('FF166534')
+    expect(sheet.L3.s.fill.fgColor.rgb).toBe('FFFEF3C7')
+    expect(sheet.L3.s.font.color.rgb).toBe('FF92400E')
+    expect(sheet.L4.s.fill.fgColor.rgb).toBe('FFE2E8F0')
+    expect(sheet.L4.s.font.color.rgb).toBe('FF475569')
+    expect(sheet.L5.s.fill.fgColor.rgb).toBe('FFF1F5F9')
+    expect(sheet.L5.s.font.color.rgb).toBe('FF64748B')
+
+    // 打印控制列 (M列，index 12) 中文标签与语义配色：禁用网络打印黄 / 允许打印绿 / 未纳管灰 / 未同步浅灰
+    expect(sheet.M1.v).toBe('打印控制')
+    expect([sheet.M2.v, sheet.M3.v, sheet.M4.v, sheet.M5.v]).toEqual([
+      '禁用网络打印',
+      '允许打印',
+      '未纳管',
+      '未同步',
+    ])
+    expect(sheet.M2.s.fill.fgColor.rgb).toBe('FFFEF3C7')
+    expect(sheet.M2.s.font.color.rgb).toBe('FF92400E')
+    expect(sheet.M3.s.fill.fgColor.rgb).toBe('FFDCFCE7')
+    expect(sheet.M3.s.font.color.rgb).toBe('FF166534')
+    expect(sheet.M4.s.fill.fgColor.rgb).toBe('FFE2E8F0')
+    expect(sheet.M4.s.font.color.rgb).toBe('FF475569')
+    expect(sheet.M5.s.fill.fgColor.rgb).toBe('FFF1F5F9')
+    expect(sheet.M5.s.font.color.rgb).toBe('FF64748B')
+
     // 斑马纹与对齐策略
     expect(sheet.B2.s.fill.fgColor.rgb).toBe('FFFFFFFF')
     expect(sheet.B3.s.fill.fgColor.rgb).toBe('FFF8FAFC')
     expect(sheet.A2.s.alignment.horizontal).toBe('center')
-    expect(sheet.L2.s.alignment.horizontal).toBe('left')
-    expect(sheet.S2.s.alignment.horizontal).toBe('left')
+    expect(sheet.L2.s.alignment.horizontal).toBe('center')
+    expect(sheet.M2.s.alignment.horizontal).toBe('center')
+    expect(sheet.N2.s.alignment.horizontal).toBe('left')
+    expect(sheet.U2.s.alignment.horizontal).toBe('left')
 
     // 动态行高：含长 CPU 与多行备注的第 3 行(index 2, TK-PC-0002) 应明显高于普通单行第 2 行(index 1)
     expect(sheet['!rows'][1].hpt).toBeGreaterThanOrEqual(22)
@@ -215,7 +257,7 @@ describe('IT asset Excel template, import parser and export workbook', () => {
     expect(sheet['!views']).toEqual([
       expect.objectContaining({ state: 'frozen', ySplit: 1, topLeftCell: 'A2' }),
     ])
-    expect(sheet['!autofilter']).toEqual({ ref: 'A1:S5' })
+    expect(sheet['!autofilter']).toEqual({ ref: 'A1:U5' })
     expect(sheet['!pageSetup']).toMatchObject({
       orientation: 'landscape',
       paperSize: 9,
@@ -237,13 +279,17 @@ describe('IT asset Excel template, import parser and export workbook', () => {
     const restored = XLSX.read(buf, { type: 'buffer' })
     const restoredMain = restored.Sheets['IT电脑资产台账']
     const matrix = XLSX.utils.sheet_to_json(restoredMain, { header: 1 })
-    expect(matrix[0]).toHaveLength(19)
+    expect(matrix[0]).toHaveLength(21)
     expect(matrix[0]).toContain('资产编号')
+    expect(matrix[0]).toContain('USB控制')
+    expect(matrix[0]).toContain('打印控制')
     expect(matrix[0]).not.toContain('打印次数')
     expect(matrix[0]).not.toContain('最近打印时间')
     expect(matrix[1]).toContain('TK-PC-0001')
     expect(matrix[1]).toContain('台式机')
     expect(matrix[1]).toContain('在用')
+    expect(matrix[1]).toContain('白名单限制')
+    expect(matrix[1]).toContain('禁用网络打印')
     expect(matrix).toHaveLength(5)
 
     // 验证「部门汇总」Sheet
@@ -270,7 +316,7 @@ describe('IT asset Excel template, import parser and export workbook', () => {
   it('still accepts plain array input and handles empty rows gracefully', () => {
     const wb = buildItAssetExportWorkbook([])
     const sheet = wb.Sheets['IT电脑资产台账']
-    expect(sheet['!autofilter']).toEqual({ ref: 'A1:S1' })
+    expect(sheet['!autofilter']).toEqual({ ref: 'A1:U1' })
     const buf = serializeItAssetWorkbook(wb)
     const restored = XLSX.read(buf, { type: 'buffer' })
     const matrix = XLSX.utils.sheet_to_json(restored.Sheets['IT电脑资产台账'], { header: 1 })

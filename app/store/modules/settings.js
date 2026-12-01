@@ -43,9 +43,9 @@ const useSettingsStore = defineStore(
       toggleDarkMode() {
         this.setDarkMode(!this.isDark)
       },
-      setTitle(title) {
+      setTitle(title, options) {
         this.title = title
-        useDynamicTitle();
+        useDynamicTitle(options);
       }
     }
   })

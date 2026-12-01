@@ -9,6 +9,13 @@ export function createQuotationApi(request) {
     checkQuotationEndUserConflict(params) {
       return request({ url: '/tk_custom/quotation/end-user-conflict', method: 'get', params })
     },
+    listQuotationEndUserOptions(params = {}) {
+      return request({
+        url: '/tk_custom/quotation/options',
+        method: 'get',
+        params: { ...params, type: 'end-user' },
+      })
+    },
     listQuotations(query) {
       return request({
         url: '/tk_custom/quotation/list',

@@ -113,6 +113,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { parseQuotationPasteGrid } from '@ctk-system/shared'
 import {
   blankDomesticQuotationLine,
   DOMESTIC_QUOTATION_COLUMNS,
@@ -343,11 +344,8 @@ function handlePaste(event) {
 
   const startRow = Number(input.dataset.gridRow)
   const startColumn = Number(input.dataset.gridColumn)
-  const matrix = clipboardText
-    .replace(/\r\n?/gu, '\n')
-    .replace(/\n+$/u, '')
-    .split('\n')
-    .map((line) => line.split('\t'))
+  if (!clipboardText.trim()) return
+  const matrix = parseQuotationPasteGrid(clipboardText)
 
   // 复制模板整行时，第一格是序号；网格自身已经显示序号，因此跳过它。
   const pasteRows = matrix.map((row) => row.length > columns.length ? row.slice(1) : row)

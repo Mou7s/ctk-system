@@ -349,26 +349,30 @@
                 <UFormField label="终端客户" required class="text-xs">
                   <UInputMenu
                     v-model="formData.endUser"
-                    :items="customerOptions"
-                    :loading="customerOptionsLoading"
+                    v-model:search-term="endUserSearchTerm"
+                    :items="endUserOptions"
+                    :loading="endUserOptionsLoading"
                     mode="autocomplete"
                     create-item="always"
                     open-on-focus
                     placeholder="搜索或输入终端客户"
                     class="w-full"
                     size="xs"
+                    :open="optionMenuOpen.endUser"
+                    @update:open="handleOptionMenuOpen('endUser', $event)"
+                    @create="handleOptionMenuCreate('endUser')"
                   />
-                  <div
-                    v-if="formEndUserConflict.hasConflict"
-                    class="mt-1 flex items-center gap-1 rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[11px] font-medium text-warning"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0" />
-                    <span class="truncate" :title="`检测到已有 ${formatConflictSalespersons(formEndUserConflict.conflictSalespersons, Infinity) || '其他业务员'} 报过该终端客户（匹配：${formEndUserConflict.matchedEndUsers.join('、') || formData.endUser}）`">
-                      已有 {{ formatConflictSalespersons(formEndUserConflict.conflictSalespersons) || '其他业务员' }} 报过该终端客户
-                    </span>
-                  </div>
+                  <TkQuotationEndUserConflictNotice
+                    mode="compact"
+                    :end-user="formData.endUser"
+                    :highest-level="formEndUserConflict.highestLevel"
+                    :conflict-count="formEndUserConflict.conflictCount"
+                    :conflict-salespersons="formEndUserConflict.conflictSalespersons"
+                    :matched-end-users="formEndUserConflict.matchedEndUsers"
+                    :items="formEndUserConflict.items"
+                    :conflicts="formEndUserConflict.conflicts"
+                    :is-noise-input="formEndUserConflict.isNoiseInput"
+                  />
                 </UFormField>
                 <UFormField label="国家 / Country" class="text-xs">
                   <UInputMenu
@@ -651,19 +655,28 @@
                 </div>
                 <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-3 xl:grid-cols-5">
                   <div><span class="text-muted">客户名称：</span><span class="font-semibold text-highlighted ml-1">{{ parsedData.customerName || '未识别' }}</span></div>
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="text-muted">终端客户：</span>
-                    <span class="text-default">{{ parsedData.endUser || '-' }}</span>
-                    <UBadge
-                      v-if="uploadEndUserConflict.hasConflict"
-                      color="warning"
-                      variant="soft"
-                      size="xs"
-                      icon="i-lucide-triangle-alert"
-                      :title="`检测到已有 ${formatConflictSalespersons(uploadEndUserConflict.conflictSalespersons, Infinity) || '其他业务员'} 报过该终端客户（匹配：${uploadEndUserConflict.matchedEndUsers.join('、') || parsedData.endUser}）`"
-                    >
-                      已有 {{ formatConflictSalespersons(uploadEndUserConflict.conflictSalespersons) || '其他业务员' }} 报过该终端客户
-                    </UBadge>
+                  <div class="col-span-2 space-y-1 sm:col-span-2 xl:col-span-2">
+                    <div class="flex items-center gap-1.5">
+                      <span class="shrink-0 text-muted">终端客户：</span>
+                      <UInput
+                        v-model="parsedData.endUser"
+                        size="2xs"
+                        placeholder="可直接微调终端客户"
+                        :maxlength="255"
+                        class="min-w-0 flex-1"
+                      />
+                    </div>
+                    <TkQuotationEndUserConflictNotice
+                      mode="compact"
+                      :end-user="parsedData.endUser || ''"
+                      :highest-level="uploadEndUserConflict.highestLevel"
+                      :conflict-count="uploadEndUserConflict.conflictCount"
+                      :conflict-salespersons="uploadEndUserConflict.conflictSalespersons"
+                      :matched-end-users="uploadEndUserConflict.matchedEndUsers"
+                      :items="uploadEndUserConflict.items"
+                      :conflicts="uploadEndUserConflict.conflicts"
+                      :is-noise-input="uploadEndUserConflict.isNoiseInput"
+                    />
                   </div>
                   <div><span class="text-muted">城市 / City：</span><span class="text-default ml-1">{{ parsedData.city || '-' }}</span></div>
                   <div><span class="text-muted">国家：</span><span class="text-default ml-1">{{ parsedData.country || '-' }}</span></div>
@@ -803,8 +816,14 @@
                 <div class="grid grid-cols-2 gap-1.5 text-muted text-[11px]">
                   <div class="col-span-2 flex flex-wrap items-center gap-1.5 truncate">
                     <span>终端客户：<b class="text-highlighted font-normal">{{ detail.endUser || '-' }}</b></span>
-                    <UBadge v-if="detail.endUserConflictCount > 0" color="warning" variant="soft" size="xs" icon="i-lucide-triangle-alert">
-                      终端客户冲突 ({{ detail.endUserConflictCount }})
+                    <UBadge
+                      v-if="detail.endUserConflictCount > 0"
+                      :color="detail.endUserConflictHighestLevel === 'HIGH' ? 'error' : 'warning'"
+                      variant="soft"
+                      size="xs"
+                      :icon="detail.endUserConflictHighestLevel === 'HIGH' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
+                    >
+                      {{ detail.endUserConflictHighestLevel === 'HIGH' ? '确认撞单' : '疑似冲突' }} ({{ detail.endUserConflictCount }})
                     </UBadge>
                   </div>
                   <div>城市 / City：<b class="text-highlighted font-normal">{{ detail.city || '-' }}</b></div>
@@ -872,8 +891,15 @@
               <div class="grid grid-cols-2 gap-x-4 gap-y-1 rounded-lg border border-muted/70 bg-muted/20 px-3 py-1.5 text-xs text-muted sm:grid-cols-3 lg:grid-cols-5">
                 <div class="flex min-w-0 items-center gap-1" :title="detail.endUser">
                   <span class="truncate">终端客户：<b class="text-highlighted font-normal">{{ detail.endUser || '-' }}</b></span>
-                  <UBadge v-if="detail.endUserConflictCount > 0" color="warning" variant="soft" size="2xs" icon="i-lucide-triangle-alert" class="shrink-0">
-                    冲突 {{ detail.endUserConflictCount }}
+                  <UBadge
+                    v-if="detail.endUserConflictCount > 0"
+                    :color="detail.endUserConflictHighestLevel === 'HIGH' ? 'error' : 'warning'"
+                    variant="soft"
+                    size="2xs"
+                    :icon="detail.endUserConflictHighestLevel === 'HIGH' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
+                    class="shrink-0"
+                  >
+                    {{ detail.endUserConflictHighestLevel === 'HIGH' ? '撞单' : '疑似' }} {{ detail.endUserConflictCount }}
                   </UBadge>
                 </div>
                 <div class="truncate">国家：<b class="text-highlighted font-normal">{{ detail.country || '-' }}</b></div>
@@ -955,31 +981,17 @@
             </div>
           </div>
 
-          <!-- 终端客户冲突提示横幅：展示已报过该终端客户的具体业务员姓名；二审、终审等审核视角额外展示冲突单据明细 -->
-          <div
+          <!-- 终端客户冲突提示横幅：分级展示命中依据；审核视角额外展示冲突单据明细 -->
+          <TkQuotationEndUserConflictNotice
             v-if="detail && detail.endUserConflictCount > 0"
-            class="shrink-0 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs"
-            role="status"
-            aria-live="polite"
-          >
-            <div class="flex flex-wrap items-start gap-2">
-              <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="font-semibold text-warning">
-                  终端客户冲突提醒：检测到终端客户「{{ detail.endUser }}」已有 {{ detailConflictSalespersonText || '其他业务员' }} 报过价（共 {{ detail.endUserConflictCount }} 份报价单）
-                </div>
-                <ul v-if="detail.endUserConflicts?.length" class="max-h-24 space-y-0.5 overflow-y-auto text-default">
-                  <li v-for="item in detail.endUserConflicts.slice(0, 8)" :key="item.id" class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span>业务员：<b class="font-semibold text-highlighted">{{ item.salespersonName || '-' }}</b></span>
-                    <span>· 终端客户：<b class="font-medium text-highlighted">{{ item.endUser }}</b></span>
-                    <span class="font-mono text-muted">· 单号：{{ item.quoteNo }}</span>
-                    <span class="font-mono text-muted">· 日期：{{ item.quoteDate || '-' }}</span>
-                    <UBadge color="neutral" variant="subtle" size="2xs">{{ item.statusLabel }}</UBadge>
-                  </li>
-                </ul>
-              </div>
-            </div>
-          </div>
+            mode="banner"
+            :end-user="detail.endUser || ''"
+            :highest-level="detail.endUserConflictHighestLevel || 'NONE'"
+            :conflict-count="detail.endUserConflictCount || 0"
+            :conflict-salespersons="detail.endUserConflictSalespersons || []"
+            :items="detail.endUserConflictItems || []"
+            :conflicts="detail.endUserConflicts || []"
+          />
 
           <!-- 中间唯一滚动区：桌面走 RevoGrid 的范围选择与剪贴板；手机没有鼠标语义（双击/框选/Ctrl+V），换成只读卡片 -->
           <TkQuotationLowPriceNotice v-if="detail && detail.status !== 'APPROVED'" :lines="editableLines" :id="detail.id" />
@@ -1220,7 +1232,7 @@ import {
 } from '@ctk-system/shared'
 import TkQuotationGrid from '@/packages/ui/TkQuotationGrid.vue'
 import TkQuotationLineCards from '@/packages/ui/TkQuotationLineCards.vue'
-import { isRepeatClick, resolveRowFromDoubleClick } from '@ctk-system/ui'
+import { TkQuotationEndUserConflictNotice, isRepeatClick, resolveRowFromDoubleClick } from '@ctk-system/ui'
 import { useTkAutoRefresh } from '@/packages/composables/useTkAutoRefresh.js'
 import {
   checkQuotationEndUserConflict,
@@ -1378,6 +1390,9 @@ let paymentTermOptionsRequestVersion = 0
 const customerOptions = ref([])
 const customerSearchTerm = ref('')
 const customerOptionsLoading = ref(false)
+const endUserOptions = ref([])
+const endUserSearchTerm = ref('')
+const endUserOptionsLoading = ref(false)
 const materialOptions = ref([])
 const materialOptionsLoading = ref(false)
 
@@ -1415,8 +1430,9 @@ const optionSearchTerms = reactive({ deliveryTerms: '', validity: '', paymentTer
 // 单据条款输入框的下拉开合状态：由组件外持，才能让「创建 X」这一项点了真收起。
 // Nuxt UI 的 create-item 会 preventDefault 掉 ComboboxItem 的默认行为（既不落值也不收下拉），
 // 所以点「创建」只发 create 事件，这里必须自己接住，否则就是一个点了没反应的死控件。
-const optionMenuOpen = reactive({ customer: false, deliveryTerms: false, validity: false, paymentTerm: false, country: false })
+const optionMenuOpen = reactive({ customer: false, endUser: false, deliveryTerms: false, validity: false, paymentTerm: false, country: false })
 let customerOptionsSearchVersion = 0
+let endUserOptionsSearchVersion = 0
 const cleanOptionText = (value) => String(value || '').replace(/^[\s_]+|[\s_]+$/gu, '').trim()
 const uniqueTextOptions = (...groups) => Array.from(new Set(groups.flat().map(cleanOptionText).filter(Boolean)))
 const deliveryTermOptions = computed(() => uniqueTextOptions(
@@ -1442,6 +1458,10 @@ function handleOptionMenuOpen(field, open) {
     void fetchCustomerOptions(customerSearchTerm.value.trim(), ++customerOptionsSearchVersion)
     return
   }
+  if (field === 'endUser') {
+    void fetchEndUserOptions(endUserSearchTerm.value.trim(), ++endUserOptionsSearchVersion)
+    return
+  }
   if (field === 'paymentTerm') {
     void fetchPaymentTermOptions()
   }
@@ -1453,6 +1473,8 @@ function handleOptionMenuCreate(field) {
 }
 const refreshCustomerOptions = useDebounceFn((keyword, version) => fetchCustomerOptions(keyword, version), 350)
 watch(customerSearchTerm, handleCustomerSearchTermChange)
+const refreshEndUserOptions = useDebounceFn((keyword, version) => fetchEndUserOptions(keyword, version), 350)
+watch(endUserSearchTerm, handleEndUserSearchTermChange)
 // 粘贴列顺序 = 新模板 A..V 去掉序号后的顺序。美元两列是按「人民币 ÷ 汇率」算出来的只读列，
 // 从模板复制整行粘贴时保留这两列的位置，保证不错位，但值一律忽略（不允许手填）。
 
@@ -1789,6 +1811,42 @@ async function fetchCustomerOptions(keyword, version) {
   }
 }
 
+function mergeEndUserOptions(values) {
+  endUserOptions.value = uniqueTextOptions(endUserOptions.value, values)
+}
+
+function handleEndUserSearchTermChange(value) {
+  const query = String(value || '').trim()
+  const version = ++endUserOptionsSearchVersion
+  if (!query) mergeEndUserOptions([])
+  refreshEndUserOptions(query, version)
+}
+
+async function fetchEndUserOptions(keyword, version) {
+  const query = String(keyword || '').trim()
+  if (version !== endUserOptionsSearchVersion || endUserSearchTerm.value.trim() !== query) return
+  endUserOptionsLoading.value = true
+  try {
+    const response = await searchQuotationOptions({
+      type: 'end-user',
+      limit: 200,
+      ...(query ? { keyword: query } : {}),
+    })
+    if (response?.code !== 200) throw new Error(response?.msg || '终端客户列表加载失败')
+    if (version !== endUserOptionsSearchVersion || endUserSearchTerm.value.trim() !== query) return
+    const options = Array.isArray(response.data)
+      ? response.data.map((item) => (typeof item === 'string' ? item : item?.name)).filter(Boolean)
+      : []
+    mergeEndUserOptions(options)
+  } catch (error) {
+    if (version === endUserOptionsSearchVersion) {
+      toast.add({ title: '终端客户列表加载失败', description: error?.message || '请稍后重试', color: 'error' })
+    }
+  } finally {
+    if (version === endUserOptionsSearchVersion) endUserOptionsLoading.value = false
+  }
+}
+
 async function fetchPaymentTermOptions() {
   const version = ++paymentTermOptionsRequestVersion
   paymentTermOptionsLoading.value = true
@@ -1981,33 +2039,26 @@ const formData = reactive({
   lines: [],
 })
 
-// 终端客户冲突实时检测（在线录入 & 导入 Excel 预览）：只警告、不拦截提交，所有视角均提示具体业务员姓名（普通业务员不暴露对方单号与价格）
-const formEndUserConflict = reactive({ hasConflict: false, conflictCount: 0, matchedEndUsers: [], conflictSalespersons: [] })
-const uploadEndUserConflict = reactive({ hasConflict: false, conflictCount: 0, matchedEndUsers: [], conflictSalespersons: [] })
+// 终端客户冲突实时检测（在线录入 & 导入 Excel 预览）：只警告、不拦截提交，所有视角均提示具体业务员姓名与命中依据（普通业务员不暴露对方单号与价格）
+function createEmptyEndUserConflict() {
+  return {
+    hasConflict: false,
+    conflictCount: 0,
+    highestLevel: 'NONE',
+    matchedEndUsers: [],
+    conflictSalespersons: [],
+    items: [],
+    conflicts: [],
+    isNoiseInput: false,
+  }
+}
+const formEndUserConflict = reactive(createEmptyEndUserConflict())
+const uploadEndUserConflict = reactive(createEmptyEndUserConflict())
 let formEndUserConflictVersion = 0
 let uploadEndUserConflictVersion = 0
 
-function formatConflictSalespersons(names, maxVisible = 3) {
-  const unique = Array.from(
-    new Set((Array.isArray(names) ? names : []).map((name) => String(name || '').trim()).filter(Boolean)),
-  )
-  if (!unique.length) return ''
-  if (unique.length <= maxVisible) return unique.join('、')
-  return `${unique.slice(0, maxVisible).join('、')} 等 ${unique.length} 位业务员`
-}
-
-const detailConflictSalespersonText = computed(() => {
-  const rawNames = Array.isArray(detail.value?.endUserConflictSalespersons) && detail.value.endUserConflictSalespersons.length
-    ? detail.value.endUserConflictSalespersons
-    : (Array.isArray(detail.value?.endUserConflicts) ? detail.value.endUserConflicts.map((item) => item?.salespersonName) : [])
-  return formatConflictSalespersons(rawNames)
-})
-
 function resetEndUserConflict(target) {
-  target.hasConflict = false
-  target.conflictCount = 0
-  target.matchedEndUsers = []
-  target.conflictSalespersons = []
+  Object.assign(target, createEmptyEndUserConflict())
 }
 
 async function queryEndUserConflict(endUser, target, getVersion) {
@@ -2026,10 +2077,14 @@ async function queryEndUserConflict(endUser, target, getVersion) {
     if (response?.code === 200 && response.data) {
       target.hasConflict = Boolean(response.data.hasConflict)
       target.conflictCount = Number(response.data.conflictCount || 0)
+      target.highestLevel = String(response.data.highestLevel || (target.hasConflict ? 'HIGH' : 'NONE'))
       target.matchedEndUsers = Array.isArray(response.data.matchedEndUsers) ? response.data.matchedEndUsers : []
       target.conflictSalespersons = Array.isArray(response.data.conflictSalespersons) && response.data.conflictSalespersons.length
         ? response.data.conflictSalespersons
         : (Array.isArray(response.data.conflicts) ? response.data.conflicts.map((item) => item?.salespersonName).filter(Boolean) : [])
+      target.items = Array.isArray(response.data.items) ? response.data.items : []
+      target.conflicts = Array.isArray(response.data.conflicts) ? response.data.conflicts : []
+      target.isNoiseInput = Boolean(response.data.isNoiseInput)
     } else {
       resetEndUserConflict(target)
     }
@@ -2054,15 +2109,20 @@ watch(() => formData.endUser, (value) => {
   debouncedCheckFormEndUser(text)
 })
 
-watch(() => parsedData.value?.endUser, (value) => {
+const debouncedCheckUploadEndUser = useDebounceFn((value) => {
   uploadEndUserConflictVersion += 1
+  const v = uploadEndUserConflictVersion
+  void queryEndUserConflict(value, uploadEndUserConflict, () => uploadEndUserConflictVersion === v ? v : -1)
+}, 300)
+
+watch(() => parsedData.value?.endUser, (value) => {
   const text = String(value || '').trim()
   if (!text) {
+    uploadEndUserConflictVersion += 1
     resetEndUserConflict(uploadEndUserConflict)
     return
   }
-  const v = uploadEndUserConflictVersion
-  void queryEndUserConflict(text, uploadEndUserConflict, () => uploadEndUserConflictVersion === v ? v : -1)
+  debouncedCheckUploadEndUser(text)
 })
 
 // 整块粘贴与模板 A..P 同序；美元及系统成交价列只读，粘贴时跳过。
@@ -2379,7 +2439,11 @@ function getClipboardText(event) {
   const container = document.createElement('div')
   container.innerHTML = html
   return Array.from(container.querySelectorAll('tr'))
-    .map((row) => Array.from(row.querySelectorAll('th,td')).map((cell) => cell.textContent?.trim() || '').join('\t'))
+    .map((row) => Array.from(row.querySelectorAll('th,td')).map((cell) => {
+      const clone = cell.cloneNode(true)
+      clone.querySelectorAll?.('br').forEach((br) => br.replaceWith(' '))
+      return String(clone.textContent || '').replace(/\r\n?/g, '\n').replace(/\s*\n\s*/g, ' ').trim()
+    }).join('\t'))
     .filter(Boolean)
     .join('\n')
 }
@@ -2684,6 +2748,9 @@ async function submitUploadFile(action = 'submit') {
     formData.append('file', selectedFile.value)
     formData.append('action', action)
     formData.append('requestId', `${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    if (parsedData.value?.endUser != null) {
+      formData.append('endUser', String(parsedData.value.endUser).trim())
+    }
     // 有 editingId = 用这份 Excel 覆盖已有草稿/已退回单据（服务端校验本人 + 状态）
     if (editingId.value) formData.append('id', String(editingId.value))
 

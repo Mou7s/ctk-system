@@ -142,7 +142,8 @@
               <tr
                 v-for="row in employees"
                 :key="row.userid"
-                class="hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                class="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                @click="openEmployeeDetail(row)"
               >
                 <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
                   {{ row.employeeCode || '-' }}
@@ -153,7 +154,7 @@
                 </td>
                 <td class="border-b border-slate-100 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">{{ row.dept }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <button type="button" class="cursor-pointer" title="点击编辑工号与财务分组" @click="openEditProfile(row)">
+                  <button type="button" class="cursor-pointer" title="点击编辑工号与财务分组" @click.stop="openEditProfile(row)">
                     <UBadge :color="financeGroupBadgeColor(row.financeGroup)" variant="subtle" size="xs">
                       {{ row.financeGroup || '-' }}
                     </UBadge>
@@ -220,9 +221,14 @@
                   <span v-else class="text-slate-300">0</span>
                 </td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" @click="openEditProfile(row)">
-                    档案
-                  </UButton>
+                  <div class="inline-flex items-center gap-1">
+                    <UButton size="xs" color="primary" variant="ghost" icon="i-lucide-clock" @click.stop="openEmployeeDetail(row)">
+                      明细
+                    </UButton>
+                    <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" @click.stop="openEditProfile(row)">
+                      档案
+                    </UButton>
+                  </div>
                 </td>
               </tr>
               <tr v-if="!employees.length">
@@ -234,7 +240,7 @@
 
         <!-- Tab 2: Daily Details -->
         <div v-else-if="activeTab === 'daily'" class="overflow-x-auto">
-          <table class="w-full min-w-[1440px] border-collapse text-sm">
+          <table class="w-full min-w-[1540px] border-collapse text-sm">
             <thead class="bg-slate-50 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300">
               <tr>
                 <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">日期</th>
@@ -243,20 +249,22 @@
                 <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">部门</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">财务分组</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">班别</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">原始打卡时间点</th>
+                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">当天打卡记录</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-right font-semibold dark:border-slate-800">正班(h)</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-right font-semibold dark:border-slate-800">平/周/节加(h)</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">迟到/早退(分)</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">夜班补贴</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">企微请假/补卡</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">状态</th>
+                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr
                 v-for="(d, idx) in dailyDetails.slice(0, 500)"
                 :key="`${d.userid}-${d.date}-${idx}`"
-                class="hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                class="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                @click="openDayDetail(d)"
               >
                 <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs dark:border-slate-800">{{ d.date }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-500 dark:border-slate-800">{{ d.employeeCode || '-' }}</td>
@@ -264,7 +272,30 @@
                 <td class="border-b border-slate-100 px-3 py-2 text-xs text-slate-500 dark:border-slate-800">{{ d.dept }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.financeGroup || '-' }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.shiftType }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">{{ d.punchesText || '-' }}</td>
+                <td class="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+                  <div v-if="Array.isArray(d.allPunches) && d.allPunches.length" class="flex max-w-[360px] flex-wrap gap-1">
+                    <span
+                      v-for="(p, pIdx) in d.allPunches"
+                      :key="`${d.userid}-${d.date}-p-${pIdx}`"
+                      class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-tight"
+                      :class="punchChipClass(p)"
+                      :title="punchChipTitle(p)"
+                    >
+                      <template v-if="p.status === 'missing'">
+                        <span>{{ formatMissingChipLabel(p) }}</span>
+                      </template>
+                      <template v-else-if="p.status === 'normal'">
+                        <span class="font-medium">{{ p.time || '-' }}</span>
+                        <span v-if="p.schTime" class="text-[10px] opacity-70">{{ p.schTime }}{{ punchShortType(p.checkinType) }}</span>
+                      </template>
+                      <template v-else>
+                        <span class="font-medium">{{ p.time || p.schTime || '-' }}</span>
+                        <span class="text-[10px] font-sans">{{ p.label || '异常' }}</span>
+                      </template>
+                    </span>
+                  </div>
+                  <span v-else class="font-mono text-xs text-slate-600 dark:text-slate-300">{{ d.punchesText || '-' }}</span>
+                </td>
                 <td class="border-b border-slate-100 px-3 py-2 text-right font-mono dark:border-slate-800">{{ d.regularHours }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-blue-600 dark:border-slate-800 dark:text-blue-400">
                   {{ d.weekdayOvertimeHours }} / {{ d.weekendOvertimeHours }} / {{ d.holidayOvertimeHours }}
@@ -281,18 +312,32 @@
                 </td>
                 <td class="border-b border-slate-100 px-3 py-2 text-xs text-indigo-600 dark:border-slate-800 dark:text-indigo-400">{{ d.leaveText || '-' }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <UBadge :color="d.status === '正常' ? 'success' : d.status === '请假' ? 'info' : 'warning'" variant="subtle" size="xs">
-                    {{ d.status }}
-                  </UBadge>
+                  <div class="flex flex-col items-center gap-1">
+                    <UBadge :color="dayStatusBadgeColor(d.status)" variant="subtle" size="xs">
+                      {{ d.status }}
+                    </UBadge>
+                    <span
+                      v-if="d.missingSlotsText"
+                      class="max-w-[160px] truncate rounded bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                      :title="d.missingSlotsText"
+                    >
+                      {{ d.missingSlotsText }}
+                    </span>
+                  </div>
+                </td>
+                <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
+                  <UButton size="xs" color="primary" variant="ghost" icon="i-lucide-eye" @click.stop="openDayDetail(d)">
+                    详情
+                  </UButton>
                 </td>
               </tr>
               <tr v-if="dailyDetails.length > 500">
-                <td colspan="13" class="px-4 py-3 text-center text-xs text-slate-400">
+                <td colspan="14" class="px-4 py-3 text-center text-xs text-slate-400">
                   页面仅预览前 500 条明细（共 {{ dailyDetails.length }} 条），请点击右上角「导出财务考勤表（Excel）」查看全部明细。
                 </td>
               </tr>
               <tr v-if="!dailyDetails.length">
-                <td colspan="13" class="px-4 py-12 text-center text-slate-400">暂无明细记录</td>
+                <td colspan="14" class="px-4 py-12 text-center text-slate-400">暂无明细记录</td>
               </tr>
             </tbody>
           </table>
@@ -300,7 +345,7 @@
 
         <!-- Tab 3: Anomalies -->
         <div v-else class="overflow-x-auto">
-          <table class="w-full min-w-[1120px] border-collapse text-sm">
+          <table class="w-full min-w-[1360px] border-collapse text-sm">
             <thead class="bg-slate-50 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300">
               <tr>
                 <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">日期</th>
@@ -311,11 +356,18 @@
                 <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">考勤组</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">班别</th>
                 <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">异常说明</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">原始打卡时间点</th>
+                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">漏卡节点</th>
+                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">当天全部打卡记录</th>
+                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(d, idx) in anomalies" :key="`anom-${d.userid}-${d.date}-${idx}`" class="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+              <tr
+                v-for="(d, idx) in anomalies"
+                :key="`anom-${d.userid}-${d.date}-${idx}`"
+                class="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                @click="openDayDetail(d)"
+              >
                 <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs dark:border-slate-800">{{ d.date }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-500 dark:border-slate-800">{{ d.employeeCode || '-' }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 font-medium dark:border-slate-800">{{ d.name }}</td>
@@ -324,18 +376,290 @@
                 <td class="border-b border-slate-100 px-3 py-2 text-xs text-slate-500 dark:border-slate-800">{{ d.groupName }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.shiftType }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <UBadge color="warning" variant="subtle" size="xs">{{ d.status }}</UBadge>
+                  <UBadge :color="dayStatusBadgeColor(d.status)" variant="subtle" size="xs">{{ d.status }}</UBadge>
                 </td>
-                <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">{{ d.punchesText || '-' }}</td>
+                <td class="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+                  <div v-if="splitMissingSlots(d.missingSlotsText).length" class="flex flex-wrap gap-1">
+                    <UBadge
+                      v-for="(slot, sIdx) in splitMissingSlots(d.missingSlotsText)"
+                      :key="`${d.userid}-${d.date}-slot-${sIdx}`"
+                      color="error"
+                      variant="subtle"
+                      size="xs"
+                    >
+                      {{ slot }}
+                    </UBadge>
+                  </div>
+                  <span v-else class="text-xs text-slate-400">-</span>
+                </td>
+                <td class="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+                  <div v-if="Array.isArray(d.allPunches) && d.allPunches.length" class="flex max-w-[380px] flex-wrap gap-1">
+                    <span
+                      v-for="(p, pIdx) in d.allPunches"
+                      :key="`anom-${d.userid}-${d.date}-p-${pIdx}`"
+                      class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-tight"
+                      :class="punchChipClass(p)"
+                      :title="punchChipTitle(p)"
+                    >
+                      <template v-if="p.status === 'missing'">
+                        <span>{{ formatMissingChipLabel(p) }}</span>
+                      </template>
+                      <template v-else-if="p.status === 'normal'">
+                        <span class="font-medium">{{ p.time || '-' }}</span>
+                        <span v-if="p.schTime" class="text-[10px] opacity-70">{{ p.schTime }}{{ punchShortType(p.checkinType) }}</span>
+                      </template>
+                      <template v-else>
+                        <span class="font-medium">{{ p.time || p.schTime || '-' }}</span>
+                        <span class="text-[10px] font-sans">{{ p.label || '异常' }}</span>
+                      </template>
+                    </span>
+                  </div>
+                  <span v-else class="font-mono text-xs text-slate-600 dark:text-slate-300">{{ d.punchesText || '-' }}</span>
+                </td>
+                <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
+                  <UButton size="xs" color="primary" variant="ghost" icon="i-lucide-eye" @click.stop="openDayDetail(d)">
+                    详情
+                  </UButton>
+                </td>
               </tr>
               <tr v-if="!anomalies.length">
-                <td colspan="9" class="px-4 py-12 text-center text-slate-400">当前区间无漏卡或异常记录</td>
+                <td colspan="11" class="px-4 py-12 text-center text-slate-400">当前区间无漏卡或异常记录</td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
     </div>
+
+    <!-- Single-Day & Employee Punch Detail Modal -->
+    <UModal v-model:open="detailModalOpen" :title="detailModalTitle" :ui="{ content: 'sm:max-w-4xl' }">
+      <template #body>
+        <div v-if="detailEmployeeInfo" class="space-y-4">
+          <!-- Employee & Selected Day Summary -->
+          <div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-800/50">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-base font-semibold text-slate-900 dark:text-white">{{ detailEmployeeInfo.name }}</span>
+                <span v-if="detailEmployeeInfo.employeeCode" class="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-xs text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                  {{ detailEmployeeInfo.employeeCode }}
+                </span>
+                <UBadge :color="financeGroupBadgeColor(detailEmployeeInfo.financeGroup)" variant="subtle" size="xs">
+                  {{ detailEmployeeInfo.financeGroup || '-' }}
+                </UBadge>
+                <span class="text-xs text-slate-500 dark:text-slate-400">
+                  {{ detailEmployeeInfo.dept || '-' }} · {{ detailEmployeeInfo.groupName || '-' }}
+                </span>
+              </div>
+              <div v-if="selectedDayRow" class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="font-mono font-medium text-slate-700 dark:text-slate-200">{{ selectedDayRow.date }}</span>
+                <span class="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                  {{ selectedDayRow.shiftType || '-' }}
+                </span>
+                <span class="rounded bg-slate-200/70 px-1.5 py-0.5 text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                  {{ selectedDayRow.calcMode || '-' }}
+                </span>
+                <UBadge :color="dayStatusBadgeColor(selectedDayRow.status)" variant="subtle" size="xs">
+                  {{ selectedDayRow.status }}
+                </UBadge>
+              </div>
+            </div>
+
+            <div
+              v-if="selectedDayRow?.missingSlotsText"
+              class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800/80 dark:bg-rose-950/50 dark:text-rose-300"
+            >
+              <span class="font-semibold">漏卡节点：</span>
+              <UBadge
+                v-for="(slot, sIdx) in splitMissingSlots(selectedDayRow.missingSlotsText)"
+                :key="`modal-slot-${sIdx}`"
+                color="error"
+                variant="subtle"
+                size="xs"
+              >
+                {{ slot }}
+              </UBadge>
+            </div>
+
+            <div v-if="selectedDayRow" class="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              <span>正班 <strong class="font-mono text-slate-800 dark:text-slate-200">{{ selectedDayRow.regularHours }}h</strong></span>
+              <span>
+                加班 <strong class="font-mono text-blue-600 dark:text-blue-400">{{ selectedDayRow.weekdayOvertimeHours }} / {{ selectedDayRow.weekendOvertimeHours }} / {{ selectedDayRow.holidayOvertimeHours }}h</strong>
+              </span>
+              <span v-if="selectedDayRow.lateMinutes || selectedDayRow.earlyMinutes">
+                迟到/早退 <strong class="font-mono text-rose-600 dark:text-rose-400">{{ selectedDayRow.lateMinutes || 0 }} / {{ selectedDayRow.earlyMinutes || 0 }}分</strong>
+              </span>
+              <span v-if="selectedDayRow.leaveText">
+                请假/补卡 <strong class="text-indigo-600 dark:text-indigo-400">{{ selectedDayRow.leaveText }}</strong>
+              </span>
+            </div>
+          </div>
+
+          <!-- Selected Day Timeline -->
+          <div>
+            <div class="mb-2 flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                当天全部打卡时间线
+                <span v-if="selectedDayRow" class="ml-1 font-mono text-xs font-normal text-slate-400">({{ selectedDayRow.date }})</span>
+              </h3>
+              <span v-if="selectedDayRow" class="text-xs text-slate-400">
+                共 {{ selectedDayPunches.length }} 个打卡节点
+              </span>
+            </div>
+
+            <div
+              v-if="selectedDayRow && selectedDayPunches.length"
+              class="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
+            >
+              <ol class="relative space-y-2.5 border-l border-slate-200 pl-4 dark:border-slate-700">
+                <li
+                  v-for="(p, pIdx) in selectedDayPunches"
+                  :key="`timeline-${selectedDayRow.date}-${pIdx}`"
+                  class="relative rounded-lg border px-3 py-2 text-xs transition-colors"
+                  :class="timelineCardClass(p)"
+                >
+                  <span
+                    class="absolute -left-[21px] top-3 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-slate-900"
+                    :class="timelineDotClass(p)"
+                  />
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-mono text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        应打 {{ p.schTime || '自由班' }}
+                      </span>
+                      <span class="text-slate-500 dark:text-slate-400">{{ p.checkinType || '打卡' }}</span>
+                      <span class="text-slate-300 dark:text-slate-600">→</span>
+                      <span
+                        class="font-mono text-sm font-semibold"
+                        :class="p.status === 'missing' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'"
+                      >
+                        {{ p.time || '未打卡' }}
+                      </span>
+                    </div>
+                    <UBadge :color="punchStatusBadgeColor(p.status)" variant="subtle" size="xs">
+                      {{ p.label || (p.status === 'missing' ? '缺卡' : '正常') }}
+                    </UBadge>
+                  </div>
+                  <p v-if="p.note" class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    备注：{{ p.note }}
+                  </p>
+                </li>
+              </ol>
+            </div>
+            <div
+              v-else-if="selectedDayRow"
+              class="rounded-xl border border-dashed border-slate-200 px-4 py-5 text-center text-xs text-slate-400 dark:border-slate-800"
+            >
+              原始打卡文本：{{ selectedDayRow.punchesText || '当天无打卡记录' }}
+            </div>
+            <div
+              v-else
+              class="rounded-xl border border-dashed border-slate-200 px-4 py-5 text-center text-xs text-slate-400 dark:border-slate-800"
+            >
+              当前统计区间内暂无该员工的每日考勤明细
+            </div>
+          </div>
+
+          <!-- Employee Period Daily Records -->
+          <div v-if="detailEmployeeDays.length">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                本区间全部每日记录（{{ detailEmployeeDays.length }} 天，异常/漏卡 {{ detailEmployeeAnomalyCount }} 天）
+              </h3>
+              <div class="flex items-center gap-1">
+                <UButton
+                  size="xs"
+                  :color="detailDaysFilter === 'all' ? 'primary' : 'neutral'"
+                  :variant="detailDaysFilter === 'all' ? 'solid' : 'ghost'"
+                  @click="detailDaysFilter = 'all'"
+                >
+                  全部（{{ detailEmployeeDays.length }}）
+                </UButton>
+                <UButton
+                  size="xs"
+                  :color="detailDaysFilter === 'anomaly' ? 'warning' : 'neutral'"
+                  :variant="detailDaysFilter === 'anomaly' ? 'solid' : 'ghost'"
+                  @click="detailDaysFilter = 'anomaly'"
+                >
+                  仅看异常/漏卡（{{ detailEmployeeAnomalyCount }}）
+                </UButton>
+              </div>
+            </div>
+
+            <div class="max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table class="w-full border-collapse text-xs">
+                <thead class="sticky top-0 bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+                  <tr>
+                    <th class="border-b border-slate-200 px-2.5 py-2 text-left font-semibold dark:border-slate-800">日期</th>
+                    <th class="border-b border-slate-200 px-2.5 py-2 text-center font-semibold dark:border-slate-800">班别</th>
+                    <th class="border-b border-slate-200 px-2.5 py-2 text-center font-semibold dark:border-slate-800">状态</th>
+                    <th class="border-b border-slate-200 px-2.5 py-2 text-left font-semibold dark:border-slate-800">漏卡节点</th>
+                    <th class="border-b border-slate-200 px-2.5 py-2 text-left font-semibold dark:border-slate-800">打卡记录</th>
+                    <th class="border-b border-slate-200 px-2.5 py-2 text-right font-semibold dark:border-slate-800">正班(h)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="item in filteredDetailEmployeeDays"
+                    :key="`emp-day-${item.userid}-${item.date}`"
+                    class="cursor-pointer transition-colors"
+                    :class="selectedDayRow?.date === item.date
+                      ? 'bg-blue-50/80 dark:bg-blue-950/40'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'"
+                    @click="selectedDayDate = item.date"
+                  >
+                    <td class="border-b border-slate-100 px-2.5 py-2 font-mono dark:border-slate-800">{{ item.date }}</td>
+                    <td class="border-b border-slate-100 px-2.5 py-2 text-center dark:border-slate-800">{{ item.shiftType }}</td>
+                    <td class="border-b border-slate-100 px-2.5 py-2 text-center dark:border-slate-800">
+                      <UBadge :color="dayStatusBadgeColor(item.status)" variant="subtle" size="xs">{{ item.status }}</UBadge>
+                    </td>
+                    <td class="border-b border-slate-100 px-2.5 py-2 dark:border-slate-800">
+                      <span v-if="item.missingSlotsText" class="font-medium text-rose-600 dark:text-rose-400">{{ item.missingSlotsText }}</span>
+                      <span v-else class="text-slate-400">-</span>
+                    </td>
+                    <td class="border-b border-slate-100 px-2.5 py-2 dark:border-slate-800">
+                      <div v-if="Array.isArray(item.allPunches) && item.allPunches.length" class="flex flex-wrap gap-1">
+                        <span
+                          v-for="(p, pIdx) in item.allPunches"
+                          :key="`sub-${item.date}-${pIdx}`"
+                          class="inline-flex items-center gap-0.5 rounded border px-1 py-0.5 font-mono text-[10px] leading-tight"
+                          :class="punchChipClass(p)"
+                        >
+                          <template v-if="p.status === 'missing'">{{ formatMissingChipLabel(p) }}</template>
+                          <template v-else>{{ p.time || '-' }}</template>
+                        </span>
+                      </div>
+                      <span v-else class="font-mono text-slate-500 dark:text-slate-400">{{ item.punchesText || '-' }}</span>
+                    </td>
+                    <td class="border-b border-slate-100 px-2.5 py-2 text-right font-mono dark:border-slate-800">{{ item.regularHours }}</td>
+                  </tr>
+                  <tr v-if="!filteredDetailEmployeeDays.length">
+                    <td colspan="6" class="px-3 py-6 text-center text-slate-400">当前筛选下无记录</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex w-full items-center justify-between gap-2">
+          <span class="text-xs text-slate-400">点击下方任意日期行可切换查看该日完整打卡时间线</span>
+          <div class="flex items-center gap-2">
+            <UButton
+              v-if="detailEmployeeSummaryRow"
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-pencil"
+              @click="openEditFromDetail"
+            >
+              编辑财务档案
+            </UButton>
+            <UButton color="primary" size="sm" @click="detailModalOpen = false">关闭</UButton>
+          </div>
+        </div>
+      </template>
+    </UModal>
 
     <!-- Edit Employee Finance Profile Modal -->
     <UModal v-model:open="profileModalOpen" title="编辑员工财务档案" :ui="{ content: 'sm:max-w-md' }">
@@ -397,6 +721,12 @@ const loading = ref(false)
 const exporting = ref(false)
 const savingProfile = ref(false)
 const profileModalOpen = ref(false)
+const detailModalOpen = ref(false)
+const detailUserId = ref('')
+const detailFallbackEmployee = ref(null)
+const detailFallbackDay = ref(null)
+const selectedDayDate = ref('')
+const detailDaysFilter = ref('all')
 const activeTab = ref('summary')
 
 const filters = reactive({
@@ -468,6 +798,162 @@ function financeGroupBadgeColor(fg) {
   if (fg === '月薪加班' || fg === '月薪11小时' || fg === '月薪9.5小时') return 'info'
   if (fg === '保安') return 'warning'
   return 'neutral'
+}
+
+function dayStatusBadgeColor(status) {
+  if (status === '正常') return 'success'
+  if (status === '请假') return 'info'
+  if (typeof status === 'string' && (status.includes('缺卡') || status.includes('旷工'))) return 'error'
+  return 'warning'
+}
+
+function punchStatusBadgeColor(status) {
+  if (status === 'missing') return 'error'
+  if (status === 'late' || status === 'early' || status === 'anomaly') return 'warning'
+  return 'success'
+}
+
+function punchShortType(checkinType) {
+  if (!checkinType) return ''
+  if (checkinType.includes('上班')) return '上班'
+  if (checkinType.includes('下班')) return '下班'
+  return checkinType === '打卡' ? '' : checkinType
+}
+
+function formatMissingChipLabel(punch) {
+  const shortType = punchShortType(punch?.checkinType)
+  const label = punch?.label || '缺卡'
+  const schPrefix = punch?.schTime ? `${punch.schTime} ` : ''
+  if (shortType && !label.includes(shortType)) {
+    return `${schPrefix}${shortType}${label}`
+  }
+  return `${schPrefix}${label}`
+}
+
+function punchChipClass(punch) {
+  if (punch?.status === 'missing') {
+    return 'border-dashed border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700/80 dark:bg-rose-950/50 dark:text-rose-300'
+  }
+  if (punch?.status === 'late' || punch?.status === 'early' || punch?.status === 'anomaly') {
+    return 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700/80 dark:bg-amber-950/50 dark:text-amber-300'
+  }
+  return 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+}
+
+function punchChipTitle(punch) {
+  if (!punch) return ''
+  const parts = []
+  if (punch.schTime) parts.push(`应打 ${punch.schTime}`)
+  if (punch.checkinType) parts.push(punch.checkinType)
+  parts.push(`实际 ${punch.time || '未打卡'}`)
+  if (punch.label) parts.push(punch.label)
+  if (punch.note) parts.push(`备注：${punch.note}`)
+  return parts.join(' | ')
+}
+
+function timelineCardClass(punch) {
+  if (punch?.status === 'missing') {
+    return 'border-dashed border-rose-300 bg-rose-50/60 dark:border-rose-800/80 dark:bg-rose-950/30'
+  }
+  if (punch?.status === 'late' || punch?.status === 'early' || punch?.status === 'anomaly') {
+    return 'border-amber-200 bg-amber-50/60 dark:border-amber-800/70 dark:bg-amber-950/30'
+  }
+  return 'border-slate-200 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-800/40'
+}
+
+function timelineDotClass(punch) {
+  if (punch?.status === 'missing') return 'bg-rose-500'
+  if (punch?.status === 'late' || punch?.status === 'early' || punch?.status === 'anomaly') return 'bg-amber-500'
+  return 'bg-emerald-500'
+}
+
+function splitMissingSlots(text) {
+  if (!text || typeof text !== 'string') return []
+  return text
+    .split(/[、，,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function isAnomalyDayRow(row) {
+  if (!row) return false
+  return Boolean(row.missingSlotsText) || (row.status && row.status !== '正常' && row.status !== '请假')
+}
+
+const detailEmployeeSummaryRow = computed(() => {
+  if (!detailUserId.value) return null
+  return employees.value.find((emp) => emp.userid === detailUserId.value) || null
+})
+
+const detailEmployeeDays = computed(() => {
+  if (!detailUserId.value) return []
+  return dailyDetails.value.filter((d) => d.userid === detailUserId.value)
+})
+
+const detailEmployeeAnomalyCount = computed(() => {
+  return detailEmployeeDays.value.filter(isAnomalyDayRow).length
+})
+
+const filteredDetailEmployeeDays = computed(() => {
+  if (detailDaysFilter.value === 'anomaly') {
+    return detailEmployeeDays.value.filter(isAnomalyDayRow)
+  }
+  return detailEmployeeDays.value
+})
+
+const selectedDayRow = computed(() => {
+  if (detailEmployeeDays.value.length) {
+    if (selectedDayDate.value) {
+      const matched = detailEmployeeDays.value.find((d) => d.date === selectedDayDate.value)
+      if (matched) return matched
+    }
+    return detailEmployeeDays.value[0] || null
+  }
+  return detailFallbackDay.value || null
+})
+
+const selectedDayPunches = computed(() => {
+  const list = selectedDayRow.value?.allPunches
+  return Array.isArray(list) ? list : []
+})
+
+const detailEmployeeInfo = computed(() => {
+  return detailEmployeeSummaryRow.value || selectedDayRow.value || detailFallbackEmployee.value
+})
+
+const detailModalTitle = computed(() => {
+  const emp = detailEmployeeInfo.value
+  if (!emp) return '打卡记录详情'
+  return `${emp.name} — 当天打卡与区间明细`
+})
+
+function openDayDetail(dayRow) {
+  if (!dayRow?.userid) return
+  detailUserId.value = dayRow.userid
+  detailFallbackEmployee.value = dayRow
+  detailFallbackDay.value = dayRow
+  selectedDayDate.value = dayRow.date || ''
+  detailDaysFilter.value = 'all'
+  detailModalOpen.value = true
+}
+
+function openEmployeeDetail(empRow) {
+  if (!empRow?.userid) return
+  detailUserId.value = empRow.userid
+  detailFallbackEmployee.value = empRow
+  detailFallbackDay.value = null
+  const empDays = dailyDetails.value.filter((d) => d.userid === empRow.userid)
+  const firstAnomaly = empDays.find(isAnomalyDayRow)
+  selectedDayDate.value = firstAnomaly?.date || empDays[0]?.date || ''
+  detailDaysFilter.value = firstAnomaly ? 'anomaly' : 'all'
+  detailModalOpen.value = true
+}
+
+function openEditFromDetail() {
+  const row = detailEmployeeSummaryRow.value
+  if (!row) return
+  detailModalOpen.value = false
+  openEditProfile(row)
 }
 
 function openEditProfile(row) {

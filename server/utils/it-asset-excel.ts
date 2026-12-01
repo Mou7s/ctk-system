@@ -92,6 +92,20 @@ const STATUS_LABELS: Record<string, string> = {
   scrapped: '已报废',
 }
 
+const USB_CONTROL_LABELS: Record<string, string> = {
+  whitelist: '白名单限制',
+  allowed: '已放行',
+  unmanaged: '未纳管',
+  unknown: '未同步',
+}
+
+const PRINT_CONTROL_LABELS: Record<string, string> = {
+  restricted: '禁用网络打印',
+  allowed: '允许打印',
+  unmanaged: '未纳管',
+  unknown: '未同步',
+}
+
 const HEADER_FIELD_MAP: Record<string, keyof ParsedItAssetImportRow> = {
   '资产编号': 'assetNo',
   '编号': 'assetNo',
@@ -319,6 +333,20 @@ const STATUS_CELL_STYLES: Record<string, { bg: string; text: string }> = {
   '已报废': { bg: 'FFE2E8F0', text: 'FF475569' },
 }
 
+const USB_CONTROL_CELL_STYLES: Record<string, { bg: string; text: string }> = {
+  '白名单限制': { bg: 'FFDCFCE7', text: 'FF166534' },
+  '已放行': { bg: 'FFFEF3C7', text: 'FF92400E' },
+  '未纳管': { bg: 'FFE2E8F0', text: 'FF475569' },
+  '未同步': { bg: 'FFF1F5F9', text: 'FF64748B' },
+}
+
+const PRINT_CONTROL_CELL_STYLES: Record<string, { bg: string; text: string }> = {
+  '禁用网络打印': { bg: 'FFFEF3C7', text: 'FF92400E' },
+  '允许打印': { bg: 'FFDCFCE7', text: 'FF166534' },
+  '未纳管': { bg: 'FFE2E8F0', text: 'FF475569' },
+  '未同步': { bg: 'FFF1F5F9', text: 'FF64748B' },
+}
+
 const DEVICE_TYPE_CELL_STYLES: Record<string, { bg: string; text: string }> = {
   '台式机': { bg: 'FFEEF2FF', text: 'FF3730A3' },
   '笔记本': { bg: 'FFECFEFF', text: 'FF155E75' },
@@ -512,6 +540,8 @@ interface ApplySheetStylingOptions {
   boldCols?: number[]
   assetNoColIdx?: number
   statusColIdx?: number
+  usbControlColIdx?: number
+  printControlColIdx?: number
   deviceTypeColIdx?: number
   guideBadgeColIdx?: number
   rowMatrix?: unknown[][]
@@ -614,6 +644,18 @@ function applySheetStyling(ws: any, colWidths: number[], options: ApplySheetStyl
       if (!isSample && options.statusColIdx === c && STATUS_CELL_STYLES[rawText]) {
         fillRgb = STATUS_CELL_STYLES[rawText].bg
         fontColor = STATUS_CELL_STYLES[rawText].text
+        bold = true
+      }
+
+      if (!isSample && options.usbControlColIdx === c && USB_CONTROL_CELL_STYLES[rawText]) {
+        fillRgb = USB_CONTROL_CELL_STYLES[rawText].bg
+        fontColor = USB_CONTROL_CELL_STYLES[rawText].text
+        bold = true
+      }
+
+      if (!isSample && options.printControlColIdx === c && PRINT_CONTROL_CELL_STYLES[rawText]) {
+        fillRgb = PRINT_CONTROL_CELL_STYLES[rawText].bg
+        fontColor = PRINT_CONTROL_CELL_STYLES[rawText].text
         bold = true
       }
 
@@ -987,6 +1029,8 @@ export function buildItAssetExportWorkbook(
     '存放地点',
     '购置日期',
     '资产状态',
+    'USB控制',
+    '打印控制',
     'CPU',
     '内存',
     '硬盘',
@@ -1006,6 +1050,12 @@ export function buildItAssetExportWorkbook(
     const statusKey = normalizeExportStatusKey(rawStatus)
     const statusLabel = STATUS_LABELS[statusKey] || cleanCellText(rawStatus) || ''
 
+    const rawUsbControl = cleanCellText(row.usbControlStatus ?? row.usb_control_status).toLowerCase()
+    const usbControlLabel = USB_CONTROL_LABELS[rawUsbControl] || USB_CONTROL_LABELS.unknown
+
+    const rawPrintControl = cleanCellText(row.printControlStatus ?? row.print_control_status).toLowerCase()
+    const printControlLabel = PRINT_CONTROL_LABELS[rawPrintControl] || PRINT_CONTROL_LABELS.unknown
+
     return [
       row.assetNo || row.asset_no || '',
       row.assetName || row.asset_name || '',
@@ -1018,6 +1068,8 @@ export function buildItAssetExportWorkbook(
       row.location || '',
       row.purchaseDate || row.purchase_date || '',
       statusLabel,
+      usbControlLabel,
+      printControlLabel,
       row.cpuSpec || row.cpu_spec || '',
       row.memorySpec || row.memory_spec || '',
       row.diskSpec || row.disk_spec || '',
@@ -1053,24 +1105,28 @@ export function buildItAssetExportWorkbook(
     [16, 28], // 8 存放地点
     [13, 15], // 9 购置日期
     [11, 14], // 10 资产状态
-    [20, 38], // 11 CPU
-    [10, 16], // 12 内存
-    [14, 26], // 13 硬盘
-    [18, 30], // 14 操作系统
-    [15, 20], // 15 IP地址
-    [19, 22], // 16 MAC地址
-    [13, 15], // 17 保修到期日
-    [20, 42], // 18 备注
+    [13, 16], // 11 USB控制
+    [14, 18], // 12 打印控制
+    [20, 38], // 13 CPU
+    [10, 16], // 14 内存
+    [14, 26], // 15 硬盘
+    [18, 30], // 16 操作系统
+    [15, 20], // 17 IP地址
+    [19, 22], // 18 MAC地址
+    [13, 15], // 19 保修到期日
+    [20, 42], // 20 备注
   ]
   const colWidths = computeSmartColWidths(headers, dataRows, exportColBounds)
 
   applySheetStyling(ws, colWidths, {
     headerRowIdx: 0,
     emptyRowIdx: hasData ? undefined : 1,
-    leftAlignCols: [1, 4, 5, 8, 11, 13, 14, 18],
+    leftAlignCols: [1, 4, 5, 8, 13, 15, 16, 20],
     assetNoColIdx: 0,
     deviceTypeColIdx: 2,
     statusColIdx: 10,
+    usbControlColIdx: 11,
+    printControlColIdx: 12,
     rowMatrix: matrix,
     minDataRowHpt: 22,
   })

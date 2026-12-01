@@ -1,6 +1,6 @@
 import { getQuery } from 'h3'
 import { getAuthSession, hasPermission } from '../../../../utils/auth'
-import { listQuotationCustomerOptions, listQuotationPaymentTermOptions } from '../../../../utils/quotation'
+import { listQuotationCustomerOptions, listQuotationEndUserOptions, listQuotationPaymentTermOptions } from '../../../../utils/quotation'
 import { querySalesPriceTrendOptions, SalesPriceTrendInputError } from '../../../../utils/sales-price-trend'
 import { SqlServerError } from '../../../../utils/sqlserver'
 import { apiError, apiSuccess, errorMessage } from '../../../../utils/response'
@@ -15,6 +15,9 @@ export default defineEventHandler(async (event) => {
   }
   if (String(query.type || '').trim().toLowerCase() === 'payment-term') {
     return listQuotationPaymentTermOptions(event)
+  }
+  if (String(query.type || '').trim().toLowerCase() === 'end-user') {
+    return listQuotationEndUserOptions(event)
   }
 
   const authenticated = await getAuthSession(event)

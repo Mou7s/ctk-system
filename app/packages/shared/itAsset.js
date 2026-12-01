@@ -15,6 +15,20 @@ export const IT_ASSET_STATUSES = [
   { value: 'scrapped', label: '已报废', color: 'neutral' },
 ]
 
+export const IT_ASSET_USB_STATUSES = [
+  { value: 'whitelist', label: '白名单限制', color: 'success', description: '已纳入绿盾并启用U盘白名单管控，仅允许白名单内U盘使用' },
+  { value: 'allowed', label: '已放行', color: 'warning', description: '已纳入绿盾但当前未限制U盘使用（特批放行或未开启U盘管控策略）' },
+  { value: 'unmanaged', label: '未纳管', color: 'neutral', description: '未安装绿盾或绿盾端未授权（常见于服务器/非办公终端）' },
+  { value: 'unknown', label: '未同步', color: 'neutral', description: '尚未完成绿盾USB策略同步' },
+]
+
+export const IT_ASSET_PRINT_STATUSES = [
+  { value: 'restricted', label: '禁用网络打印', color: 'warning', description: '绿盾已禁用网络打印或实体打印机' },
+  { value: 'allowed', label: '允许打印', color: 'success', description: '已纳入绿盾且当前未限制实体/网络打印' },
+  { value: 'unmanaged', label: '未纳管', color: 'neutral', description: '未安装绿盾或绿盾端未授权（常见于服务器/非办公终端）' },
+  { value: 'unknown', label: '未同步', color: 'neutral', description: '尚未完成绿盾打印策略同步' },
+]
+
 export const IT_ASSET_LABEL_SPEC = {
   widthMm: 70,
   heightMm: 50,
@@ -30,6 +44,8 @@ export const IT_ASSET_QR_MODES = [
 
 const DEVICE_TYPE_LABEL_MAP = new Map(IT_ASSET_DEVICE_TYPES.map((item) => [item.value, item.label]))
 const STATUS_META_MAP = new Map(IT_ASSET_STATUSES.map((item) => [item.value, item]))
+const USB_STATUS_META_MAP = new Map(IT_ASSET_USB_STATUSES.map((item) => [item.value, item]))
+const PRINT_STATUS_META_MAP = new Map(IT_ASSET_PRINT_STATUSES.map((item) => [item.value, item]))
 
 function cleanText(value) {
   return String(value ?? '').trim()
@@ -50,6 +66,16 @@ export function getItAssetDeviceTypeLabel(value) {
 export function getItAssetStatusMeta(value) {
   const key = cleanText(value)
   return STATUS_META_MAP.get(key) || { value: key || 'in_use', label: key || '未知', color: 'neutral' }
+}
+
+export function getItAssetUsbStatusMeta(value) {
+  const key = cleanText(value)
+  return USB_STATUS_META_MAP.get(key) || USB_STATUS_META_MAP.get('unknown')
+}
+
+export function getItAssetPrintStatusMeta(value) {
+  const key = cleanText(value)
+  return PRINT_STATUS_META_MAP.get(key) || PRINT_STATUS_META_MAP.get('unknown')
 }
 
 export function formatItAssetModelText(asset = {}) {

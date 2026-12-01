@@ -129,6 +129,24 @@
         @update:model-value="handleQuery"
       />
       <USelect
+        v-model="queryParams.usbControlStatus"
+        size="sm"
+        :items="usbControlFilterItems"
+        value-key="value"
+        label-key="label"
+        class="w-32"
+        @update:model-value="handleQuery"
+      />
+      <USelect
+        v-model="queryParams.printControlStatus"
+        size="sm"
+        :items="printControlFilterItems"
+        value-key="value"
+        label-key="label"
+        class="w-32"
+        @update:model-value="handleQuery"
+      />
+      <USelect
         v-model="queryParams.useDept"
         size="sm"
         :items="deptFilterItems"
@@ -227,6 +245,22 @@
               <UBadge :color="getItAssetStatusMeta(row.original.status).color" variant="soft" size="xs">
                 {{ getItAssetStatusMeta(row.original.status).label }}
               </UBadge>
+            </template>
+
+            <template #usbControlStatus-cell="{ row }">
+              <UTooltip :text="getItAssetUsbStatusMeta(row.original.usbControlStatus).description">
+                <UBadge :color="getItAssetUsbStatusMeta(row.original.usbControlStatus).color" variant="soft" size="xs">
+                  {{ getItAssetUsbStatusMeta(row.original.usbControlStatus).label }}
+                </UBadge>
+              </UTooltip>
+            </template>
+
+            <template #printControlStatus-cell="{ row }">
+              <UTooltip :text="getItAssetPrintStatusMeta(row.original.printControlStatus).description">
+                <UBadge :color="getItAssetPrintStatusMeta(row.original.printControlStatus).color" variant="soft" size="xs">
+                  {{ getItAssetPrintStatusMeta(row.original.printControlStatus).label }}
+                </UBadge>
+              </UTooltip>
             </template>
 
             <template #actions-cell="{ row }">
@@ -485,9 +519,25 @@
             </UButton>
           </div>
 
-          <!-- 硬件配置速览（当选中设备有配置时展示） -->
-          <div v-if="previewTarget && (previewHardwareSummary || previewTarget.ipAddress || previewTarget.osVersion)" class="rounded-lg bg-gray-50 dark:bg-gray-900/50 border border-gray-200/70 dark:border-gray-700/70 p-2.5 text-[11px] flex flex-col gap-1">
-            <div class="font-semibold text-gray-700 dark:text-gray-300">硬件与网络详情</div>
+          <!-- 硬件、网络与安全策略速览 -->
+          <div v-if="previewTarget" class="rounded-lg bg-gray-50 dark:bg-gray-900/50 border border-gray-200/70 dark:border-gray-700/70 p-2.5 text-[11px] flex flex-col gap-1">
+            <div class="font-semibold text-gray-700 dark:text-gray-300">硬件、网络与安全策略</div>
+            <div class="flex items-center gap-1.5 text-gray-600 dark:text-gray-400">
+              <span>USB控制：</span>
+              <UTooltip :text="getItAssetUsbStatusMeta(previewTarget.usbControlStatus).description">
+                <UBadge :color="getItAssetUsbStatusMeta(previewTarget.usbControlStatus).color" variant="soft" size="xs">
+                  {{ getItAssetUsbStatusMeta(previewTarget.usbControlStatus).label }}
+                </UBadge>
+              </UTooltip>
+            </div>
+            <div class="flex items-center gap-1.5 text-gray-600 dark:text-gray-400">
+              <span>打印控制：</span>
+              <UTooltip :text="getItAssetPrintStatusMeta(previewTarget.printControlStatus).description">
+                <UBadge :color="getItAssetPrintStatusMeta(previewTarget.printControlStatus).color" variant="soft" size="xs">
+                  {{ getItAssetPrintStatusMeta(previewTarget.printControlStatus).label }}
+                </UBadge>
+              </UTooltip>
+            </div>
             <div v-if="previewHardwareSummary" class="text-gray-600 dark:text-gray-400">配置：{{ previewHardwareSummary }}</div>
             <div v-if="previewTarget.osVersion" class="text-gray-600 dark:text-gray-400">系统：{{ previewTarget.osVersion }}</div>
             <div v-if="previewTarget.ipAddress || previewTarget.macAddress" class="font-mono text-gray-600 dark:text-gray-400">
@@ -660,8 +710,28 @@
               <UFormField label="IP 地址">
                 <UInput v-model="form.ipAddress" placeholder="例如 192.0.2.55" class="w-full font-mono" />
               </UFormField>
-              <UFormField label="MAC 地址" class="sm:col-span-2">
+              <UFormField label="MAC 地址">
                 <UInput v-model="form.macAddress" placeholder="例如 AA-BB-CC-11-22-33" class="w-full font-mono" />
+              </UFormField>
+              <UFormField label="USB控制状态" help="由绿盾同步维护，仅只读展示">
+                <div class="flex items-center gap-2 h-8 px-2.5 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
+                  <UBadge :color="getItAssetUsbStatusMeta(formUsbControlStatus).color" variant="soft" size="xs">
+                    {{ getItAssetUsbStatusMeta(formUsbControlStatus).label }}
+                  </UBadge>
+                  <span class="text-[11px] text-gray-400 truncate">
+                    {{ formMode === 'edit' ? '只读 · 绿盾同步' : '同步后自动更新' }}
+                  </span>
+                </div>
+              </UFormField>
+              <UFormField label="打印控制状态" help="由绿盾同步维护，仅只读展示">
+                <div class="flex items-center gap-2 h-8 px-2.5 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
+                  <UBadge :color="getItAssetPrintStatusMeta(formPrintControlStatus).color" variant="soft" size="xs">
+                    {{ getItAssetPrintStatusMeta(formPrintControlStatus).label }}
+                  </UBadge>
+                  <span class="text-[11px] text-gray-400 truncate">
+                    {{ formMode === 'edit' ? '只读 · 绿盾同步' : '同步后自动更新' }}
+                  </span>
+                </div>
               </UFormField>
 
               <UFormField label="备注" class="sm:col-span-3">
@@ -777,7 +847,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-900/40 px-3 py-2">
               <div class="flex flex-wrap items-center gap-3 text-gray-600 dark:text-gray-300">
                 <span>绿盾已授权：<b class="font-mono text-gray-900 dark:text-white">{{ lvdunSyncPlan.stats.lvdunAuthorized }}</b> 台</span>
-                <span>待更新姓名/部门：<b class="font-mono text-blue-600 dark:text-blue-400">{{ lvdunSyncPlan.updates.length }}</b> 台</span>
+                <span>待更新：<b class="font-mono text-blue-600 dark:text-blue-400">{{ lvdunSyncPlan.updates.length }}</b> 台</span>
                 <span>待新增：<b class="font-mono text-emerald-600 dark:text-emerald-400">{{ lvdunSyncPlan.inserts.length }}</b> 台</span>
                 <span>绿盾已禁用：<b class="font-mono text-amber-600 dark:text-amber-400">{{ lvdunSyncPlan.disabled.length }}</b> 台</span>
               </div>
@@ -794,10 +864,10 @@
               <span>当前台账与绿盾最新授权信息完全一致，无需同步。</span>
             </div>
 
-            <!-- 1. 姓名 / 部门变更 -->
+            <!-- 1. 姓名 / 部门 / 安全策略变更 -->
             <div v-if="lvdunSyncPlan.updates.length" class="space-y-1.5">
               <div class="flex items-center justify-between">
-                <span class="font-bold text-gray-800 dark:text-gray-200">使用人 / 部门变更（{{ selectedSyncUpdateIds.length }}/{{ lvdunSyncPlan.updates.length }}）</span>
+                <span class="font-bold text-gray-800 dark:text-gray-200">使用人 / 部门 / 安全策略变更（{{ selectedSyncUpdateIds.length }}/{{ lvdunSyncPlan.updates.length }}）</span>
                 <div class="flex items-center gap-2">
                   <button type="button" class="text-primary-600 hover:underline" @click="selectAllSyncUpdates(true)">全选</button>
                   <button type="button" class="text-gray-500 hover:underline" @click="selectAllSyncUpdates(false)">全不选</button>
@@ -816,10 +886,44 @@
                     @change="toggleSyncUpdateId(item.assetId)"
                   />
                   <span class="font-mono font-bold text-gray-900 dark:text-gray-100 w-24 shrink-0">{{ item.assetNo }}</span>
-                  <div class="flex-1 min-w-0 flex flex-wrap items-center gap-1.5">
-                    <span class="text-gray-500 line-through">{{ item.oldUserName || '未分配' }}（{{ item.oldUseDept || '—' }}）</span>
-                    <UIcon name="i-lucide-arrow-right" class="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                    <span class="font-semibold text-blue-700 dark:text-blue-300">{{ item.newUserName || '未分配' }}（{{ item.newUseDept || '—' }}）</span>
+                  <div class="flex-1 min-w-0 flex flex-wrap items-center gap-2">
+                    <div
+                      v-if="item.oldUserName !== item.newUserName || item.oldUseDept !== item.newUseDept"
+                      class="flex flex-wrap items-center gap-1.5"
+                    >
+                      <span class="text-gray-500 line-through">{{ item.oldUserName || '未分配' }}（{{ item.oldUseDept || '—' }}）</span>
+                      <UIcon name="i-lucide-arrow-right" class="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                      <span class="font-semibold text-blue-700 dark:text-blue-300">{{ item.newUserName || '未分配' }}（{{ item.newUseDept || '—' }}）</span>
+                    </div>
+                    <span v-else class="text-gray-600 dark:text-gray-300">
+                      {{ item.newUserName || item.oldUserName || '未分配' }}（{{ item.newUseDept || item.oldUseDept || '—' }}）
+                    </span>
+                    <div
+                      v-if="(item.newUsbControlStatus || item.usbControlStatus) && item.oldUsbControlStatus !== (item.newUsbControlStatus || item.usbControlStatus)"
+                      class="flex items-center gap-1"
+                    >
+                      <span class="text-[11px] text-gray-400">USB:</span>
+                      <UBadge :color="getItAssetUsbStatusMeta(item.oldUsbControlStatus).color" variant="soft" size="xs">
+                        {{ getItAssetUsbStatusMeta(item.oldUsbControlStatus).label }}
+                      </UBadge>
+                      <UIcon name="i-lucide-arrow-right" class="w-3 h-3 text-blue-500 shrink-0" />
+                      <UBadge :color="getItAssetUsbStatusMeta(item.newUsbControlStatus || item.usbControlStatus).color" variant="soft" size="xs">
+                        {{ getItAssetUsbStatusMeta(item.newUsbControlStatus || item.usbControlStatus).label }}
+                      </UBadge>
+                    </div>
+                    <div
+                      v-if="(item.newPrintControlStatus || item.printControlStatus) && item.oldPrintControlStatus !== (item.newPrintControlStatus || item.printControlStatus)"
+                      class="flex items-center gap-1"
+                    >
+                      <span class="text-[11px] text-gray-400">打印:</span>
+                      <UBadge :color="getItAssetPrintStatusMeta(item.oldPrintControlStatus).color" variant="soft" size="xs">
+                        {{ getItAssetPrintStatusMeta(item.oldPrintControlStatus).label }}
+                      </UBadge>
+                      <UIcon name="i-lucide-arrow-right" class="w-3 h-3 text-blue-500 shrink-0" />
+                      <UBadge :color="getItAssetPrintStatusMeta(item.newPrintControlStatus || item.printControlStatus).color" variant="soft" size="xs">
+                        {{ getItAssetPrintStatusMeta(item.newPrintControlStatus || item.printControlStatus).label }}
+                      </UBadge>
+                    </div>
                   </div>
                 </label>
               </div>
@@ -849,6 +953,24 @@
                   <span class="font-semibold text-emerald-700 dark:text-emerald-300 w-24 shrink-0 truncate">{{ item.userName || item.assetName }}</span>
                   <span class="text-gray-600 dark:text-gray-300 w-24 shrink-0 truncate">{{ item.useDept || '—' }}</span>
                   <span class="text-gray-500 flex-1 min-w-0 truncate">{{ [item.brand, item.model].filter(Boolean).join(' ') || item.assetName }}</span>
+                  <UBadge
+                    v-if="item.usbControlStatus"
+                    :color="getItAssetUsbStatusMeta(item.usbControlStatus).color"
+                    variant="soft"
+                    size="xs"
+                    class="shrink-0"
+                  >
+                    {{ getItAssetUsbStatusMeta(item.usbControlStatus).label }}
+                  </UBadge>
+                  <UBadge
+                    v-if="item.printControlStatus"
+                    :color="getItAssetPrintStatusMeta(item.printControlStatus).color"
+                    variant="soft"
+                    size="xs"
+                    class="shrink-0"
+                  >
+                    {{ getItAssetPrintStatusMeta(item.printControlStatus).label }}
+                  </UBadge>
                   <span class="font-mono text-gray-400 shrink-0">{{ item.ipAddress || item.macAddress }}</span>
                 </label>
               </div>
@@ -930,6 +1052,8 @@ import {
   IT_ASSET_LABEL_SPEC,
   IT_ASSET_QR_MODES,
   IT_ASSET_STATUSES,
+  IT_ASSET_USB_STATUSES,
+  IT_ASSET_PRINT_STATUSES,
   buildItAssetLabelRows,
   buildItAssetPrintHtml,
   buildItAssetQrPayload,
@@ -940,6 +1064,8 @@ import {
   formatItAssetModelText,
   getItAssetDeviceTypeLabel,
   getItAssetStatusMeta,
+  getItAssetUsbStatusMeta,
+  getItAssetPrintStatusMeta,
   normalizeItAssetTopReserveMm,
 } from '@ctk-system/shared'
 import {
@@ -992,6 +1118,8 @@ const queryParams = ref({
   keyword: '',
   deviceType: 'all',
   status: 'all',
+  usbControlStatus: 'all',
+  printControlStatus: 'all',
   useDept: 'all',
 })
 
@@ -1001,6 +1129,8 @@ function buildFilterPayload() {
     keyword: queryParams.value.keyword?.trim() || undefined,
     deviceType: queryParams.value.deviceType !== 'all' ? queryParams.value.deviceType : undefined,
     status: queryParams.value.status !== 'all' ? queryParams.value.status : undefined,
+    usbControlStatus: queryParams.value.usbControlStatus !== 'all' ? queryParams.value.usbControlStatus : undefined,
+    printControlStatus: queryParams.value.printControlStatus !== 'all' ? queryParams.value.printControlStatus : undefined,
     useDept: queryParams.value.useDept !== 'all' ? queryParams.value.useDept : undefined,
     beginPurchaseDate: beginPurchaseDate || undefined,
     endPurchaseDate: endPurchaseDate || undefined,
@@ -1023,6 +1153,8 @@ const {
     queryParams.value.keyword = ''
     queryParams.value.deviceType = 'all'
     queryParams.value.status = 'all'
+    queryParams.value.usbControlStatus = 'all'
+    queryParams.value.printControlStatus = 'all'
     queryParams.value.useDept = 'all'
   },
   afterLoad: () => {
@@ -1051,6 +1183,16 @@ const deviceTypeFilterItems = computed(() => [
 const statusFilterItems = computed(() => [
   { value: 'all', label: '全部状态' },
   ...IT_ASSET_STATUSES,
+])
+
+const usbControlFilterItems = computed(() => [
+  { value: 'all', label: '全部USB控制' },
+  ...IT_ASSET_USB_STATUSES,
+])
+
+const printControlFilterItems = computed(() => [
+  { value: 'all', label: '全部打印控制' },
+  ...IT_ASSET_PRINT_STATUSES,
 ])
 
 const deptFilterItems = computed(() => [
@@ -1085,6 +1227,8 @@ const assetColumns = [
   { accessorKey: 'location', header: '存放地点' },
   { accessorKey: 'purchaseDate', header: '购置日期' },
   { accessorKey: 'status', header: '状态' },
+  { accessorKey: 'usbControlStatus', header: 'USB控制' },
+  { accessorKey: 'printControlStatus', header: '打印控制' },
   { id: 'actions', header: '操作' },
 ]
 
@@ -1320,6 +1464,8 @@ function createBlankForm(presetNo = '') {
 }
 
 const form = ref(createBlankForm())
+const formUsbControlStatus = ref('unknown')
+const formPrintControlStatus = ref('unknown')
 const formTitle = computed(() => (formMode.value === 'edit' ? `编辑电脑资产 - ${form.value.assetNo}` : '新增电脑资产'))
 
 const employeeSelectItems = computed(() =>
@@ -1378,6 +1524,8 @@ async function openCreateModal() {
   formMode.value = 'create'
   await fetchOptions()
   form.value = createBlankForm(nextAssetNo.value)
+  formUsbControlStatus.value = 'unknown'
+  formPrintControlStatus.value = 'unknown'
   selectedWxUserId.value = undefined
   selectedDeptQuick.value = undefined
   formOpen.value = true
@@ -1408,6 +1556,8 @@ function openEditModal(row) {
     warrantyDate: row.warrantyDate || '',
     remark: row.remark || '',
   }
+  formUsbControlStatus.value = row.usbControlStatus || 'unknown'
+  formPrintControlStatus.value = row.printControlStatus || 'unknown'
   selectedWxUserId.value = row.userUserid || undefined
   selectedDeptQuick.value = deptOptions.value.includes(row.useDept) ? row.useDept : undefined
   formOpen.value = true
@@ -1433,6 +1583,8 @@ async function openDuplicateModal(row) {
     warrantyDate: row.warrantyDate || '',
     remark: row.remark || '',
   }
+  formUsbControlStatus.value = 'unknown'
+  formPrintControlStatus.value = 'unknown'
   selectedWxUserId.value = undefined
   selectedDeptQuick.value = deptOptions.value.includes(row.useDept) ? row.useDept : undefined
   formOpen.value = true

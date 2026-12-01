@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildLvDunSyncPlan,
   cleanLvDunDept,
+  computeItAssetUsbControlDiffs,
   decodeTrDb,
   resolveLvDunOwner,
 } from '../../server/utils/it-asset-lvdun-sync.ts'
@@ -186,6 +187,165 @@ describe('IT asset LvDun sync utils', () => {
       brand: '联想',
       model: 'ThinkCentre M740t',
       remark: '',
+    })
+  })
+
+  it('evaluates LvDun USB control status accurately across group/computer rules, module bits, exemptions, unauthorized, and MAC fallback', () => {
+    const snapshot = {
+      groups: [
+        { id: 10, name: '工程部', pid: 0 },
+        { id: 20, name: '总经办', pid: 0 },
+      ],
+      comps: [
+        { id: 101, name: 'PC-101', ip: '192.0.2.101', mac: 'aa0000000101', nick: '员工A', gid: 10 }, // 分组受控 -> whitelist
+        { id: 102, name: 'PC-102', ip: '192.0.2.102', mac: 'aa0000000102', nick: '员工B', gid: 20 }, // 单机受控(bit64) -> whitelist
+        { id: 103, name: 'PC-103', ip: '192.0.2.103', mac: 'aa0000000103', nick: '员工C', gid: 10 }, // ModuleFilter 32 豁免 -> allowed
+        { id: 104, name: 'PC-104', ip: '192.0.2.104', mac: 'aa0000000104', nick: '员工D', gid: 10 }, // ModuleFilter 39 豁免 -> allowed
+        { id: 105, name: 'PC-105', ip: '192.0.2.105', mac: 'aa0000000105', nick: '员工E', gid: 10 }, // 无 bit16/bit64 -> allowed
+        { id: 106, name: 'PC-106', ip: '192.0.2.106', mac: 'aa0000000106', nick: '旧僵尸', gid: 10 }, // 未授权 -> unmanaged
+        { id: 107, name: 'PC-107', ip: '192.0.2.107', mac: 'aa0000000106', nick: '同MAC新机', gid: 10 }, // 同MAC已授权 -> whitelist
+      ],
+      clast: [
+        { id: 101, lot: '2026-11-29 09:00:00' },
+        { id: 102, lot: '2026-11-29 09:00:00' },
+        { id: 103, lot: '2026-11-29 09:00:00' },
+        { id: 104, lot: '2026-11-29 09:00:00' },
+        { id: 105, lot: '2026-11-29 09:00:00' },
+        { id: 106, lot: '2026-11-29 09:00:00' },
+        { id: 107, lot: '2026-11-29 09:00:00' },
+      ],
+      mce: [
+        { id: 101, ld: 11, dk: 16, au: 0 }, // bit16
+        { id: 102, ld: 11, dk: 64, au: 0 }, // bit64
+        { id: 103, ld: 11, dk: 80, au: 0 },
+        { id: 104, ld: 11, dk: 80, au: 0 },
+        { id: 105, ld: 11, dk: 3, au: 0 }, // (3 & 80) === 0
+        { id: 106, ld: 0, dk: 0, au: 0 }, // 未授权
+        { id: 107, ld: 11, dk: 80, au: 0 },
+      ],
+      driverBlocks: [
+        { gid: 10, cid: 0, driverType: 3, controlCode: 2 },
+        { gid: 0, cid: 102, driverType: 3, controlCode: 2 },
+        { gid: 20, cid: 0, driverType: 2, controlCode: 2 }, // 非 DriverType=3 忽略
+      ],
+      moduleFilters: [
+        { gid: 0, cid: 103, moduleId: 32 },
+        { gid: 0, cid: 104, moduleId: 39 },
+      ],
+      hw: {},
+    }
+
+    const existing = [
+      { id: 1, asset_no: 'TK-PC-0001', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '工程部', user_userid: null, user_name: '员工A', status: 'in_use', ip_address: null, mac_address: 'AA:00:00:00:01:01', lvdun_id: 101, usb_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 2, asset_no: 'TK-PC-0002', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '总经办', user_userid: null, user_name: '员工B', status: 'in_use', ip_address: null, mac_address: 'AA:00:00:00:01:02', lvdun_id: 102, usb_control_status: 'whitelist', print_count: 0, remark: null },
+      { id: 3, asset_no: 'TK-PC-0003', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '工程部', user_userid: null, user_name: '员工C', status: 'in_use', ip_address: null, mac_address: 'AA:00:00:00:01:03', lvdun_id: 103, usb_control_status: 'whitelist', print_count: 0, remark: null },
+      { id: 4, asset_no: 'TK-PC-0004', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '工程部', user_userid: null, user_name: '员工D', status: 'in_use', ip_address: null, mac_address: 'AA:00:00:00:01:04', lvdun_id: 104, usb_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 5, asset_no: 'TK-PC-0005', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '工程部', user_userid: null, user_name: '员工E', status: 'in_use', ip_address: null, mac_address: 'AA:00:00:00:01:05', lvdun_id: 105, usb_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 6, asset_no: 'TK-PC-0006', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '工程部', user_userid: null, user_name: '同MAC新机', status: 'in_use', ip_address: null, mac_address: 'AA:00:00:00:01:06', lvdun_id: null, usb_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 7, asset_no: 'TK-PC-0007', asset_name: 'ERP服务器', device_type: 'server', brand: null, model: null, use_dept: '总经办', user_userid: null, user_name: null, status: 'in_use', ip_address: null, mac_address: 'FF:EE:DD:CC:BB:AA', lvdun_id: null, usb_control_status: 'unknown', print_count: 0, remark: null },
+    ]
+
+    const diffRes = computeItAssetUsbControlDiffs(snapshot, existing)
+    expect(diffRes.total).toBe(7)
+    expect(diffRes.counts).toEqual({ whitelist: 3, allowed: 3, unmanaged: 1 })
+    expect(diffRes.diffs).toEqual([
+      { assetId: 1, assetNo: 'TK-PC-0001', oldStatus: 'unknown', newStatus: 'whitelist' },
+      { assetId: 3, assetNo: 'TK-PC-0003', oldStatus: 'whitelist', newStatus: 'allowed' },
+      { assetId: 4, assetNo: 'TK-PC-0004', oldStatus: 'unknown', newStatus: 'allowed' },
+      { assetId: 5, assetNo: 'TK-PC-0005', oldStatus: 'unknown', newStatus: 'allowed' },
+      { assetId: 6, assetNo: 'TK-PC-0006', oldStatus: 'unknown', newStatus: 'whitelist' },
+      { assetId: 7, assetNo: 'TK-PC-0007', oldStatus: 'unknown', newStatus: 'unmanaged' },
+    ])
+
+    const plan = buildLvDunSyncPlan(snapshot, existing, [], { now: new Date('2026-11-30T01:00:00Z') })
+    const serverUpdate = plan.updates.find((u) => u.assetNo === 'TK-PC-0007')
+    expect(serverUpdate).toMatchObject({
+      oldUsbControlStatus: 'unknown',
+      newUsbControlStatus: 'unmanaged',
+      oldUserName: '',
+      newUserName: '',
+    })
+    const exemptedUpdate = plan.updates.find((u) => u.assetNo === 'TK-PC-0003')
+    expect(exemptedUpdate).toMatchObject({
+      oldUsbControlStatus: 'whitelist',
+      newUsbControlStatus: 'allowed',
+    })
+  })
+
+  it('evaluates LvDun print control status with computer-level override, parent group inheritance, virtual printer placeholder, and module 202 bit', () => {
+    const snapshot = {
+      groups: [
+        { id: 28, name: '国际部', pid: 0 },
+        { id: 281, name: '国际一组', pid: 28 },
+        { id: 30, name: '财务部', pid: 0 },
+      ],
+      comps: [
+        { id: 201, name: 'PC-201', ip: '192.0.2.201', mac: 'bb0000000201', nick: '外贸A', gid: 28 }, // 组级 CtrlSet=8 -> restricted
+        { id: 202, name: 'PC-202', ip: '192.0.2.202', mac: 'bb0000000202', nick: '外贸B', gid: 281 }, // 继承父组 CtrlSet=8 -> restricted
+        { id: 203, name: 'PC-203', ip: '192.0.2.203', mac: 'bb0000000203', nick: '外贸特批', gid: 28 }, // 单机 CtrlSet=64 + OneNote 覆盖 -> allowed
+        { id: 204, name: 'PC-204', ip: '192.0.2.204', mac: 'bb0000000204', nick: '外贸实禁', gid: 28 }, // 单机 CtrlSet=64 + 真实打印机禁用 -> restricted
+        { id: 205, name: 'PC-205', ip: '192.0.2.205', mac: 'bb0000000205', nick: '未开202', gid: 28 }, // 未开 bit2 -> allowed
+        { id: 206, name: 'PC-206', ip: '192.0.2.206', mac: 'bb0000000206', nick: '财务A', gid: 30 }, // 无策略 -> allowed
+      ],
+      clast: [
+        { id: 201, lot: '2026-11-30 09:00:00' },
+        { id: 202, lot: '2026-11-30 09:00:00' },
+        { id: 203, lot: '2026-11-30 09:00:00' },
+        { id: 204, lot: '2026-11-30 09:00:00' },
+        { id: 205, lot: '2026-11-30 09:00:00' },
+        { id: 206, lot: '2026-11-30 09:00:00' },
+      ],
+      mce: [
+        { id: 201, ld: 11, dk: 82, au: 0 }, // 80 | 2
+        { id: 202, ld: 11, dk: 82, au: 0 },
+        { id: 203, ld: 11, dk: 82, au: 0 },
+        { id: 204, ld: 11, dk: 82, au: 0 },
+        { id: 205, ld: 11, dk: 80, au: 0 }, // 无 bit2
+        { id: 206, ld: 11, dk: 82, au: 0 },
+      ],
+      driverBlocks: [],
+      moduleFilters: [],
+      printerCtrlSets: [
+        { gid: 28, cid: 65535, ctrlSet: 8 },
+        { gid: 0, cid: 203, ctrlSet: 64 },
+        { gid: 0, cid: 204, ctrlSet: 64 },
+      ],
+      printerCtrls: [
+        { gid: 0, cid: 203, ctrlCode: 1, printerName: 'OneNote (Desktop)', driverName: '' },
+        { gid: 0, cid: 204, ctrlCode: 1, printerName: 'HP LaserJet M404', driverName: 'HP Universal' },
+      ],
+      hw: {},
+    }
+
+    const existing = [
+      { id: 1, asset_no: 'TK-PC-0201', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '国际销售部', user_userid: null, user_name: '外贸A', status: 'in_use', ip_address: null, mac_address: 'BB:00:00:00:02:01', lvdun_id: 201, usb_control_status: 'allowed', print_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 2, asset_no: 'TK-PC-0202', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '国际销售部', user_userid: null, user_name: '外贸B', status: 'in_use', ip_address: null, mac_address: 'BB:00:00:00:02:02', lvdun_id: 202, usb_control_status: 'allowed', print_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 3, asset_no: 'TK-PC-0203', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '国际销售部', user_userid: null, user_name: '外贸特批', status: 'in_use', ip_address: null, mac_address: 'BB:00:00:00:02:03', lvdun_id: 203, usb_control_status: 'allowed', print_control_status: 'restricted', print_count: 0, remark: null },
+      { id: 4, asset_no: 'TK-PC-0204', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '国际销售部', user_userid: null, user_name: '外贸实禁', status: 'in_use', ip_address: null, mac_address: 'BB:00:00:00:02:04', lvdun_id: 204, usb_control_status: 'allowed', print_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 5, asset_no: 'TK-PC-0205', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '国际销售部', user_userid: null, user_name: '未开202', status: 'in_use', ip_address: null, mac_address: 'BB:00:00:00:02:05', lvdun_id: 205, usb_control_status: 'allowed', print_control_status: 'unknown', print_count: 0, remark: null },
+      { id: 6, asset_no: 'TK-PC-0206', asset_name: '台式机', device_type: 'desktop', brand: null, model: null, use_dept: '财务部', user_userid: null, user_name: '财务A', status: 'in_use', ip_address: null, mac_address: 'BB:00:00:00:02:06', lvdun_id: 206, usb_control_status: 'allowed', print_control_status: 'allowed', print_count: 0, remark: null },
+      { id: 7, asset_no: 'TK-PC-0207', asset_name: '服务器', device_type: 'server', brand: null, model: null, use_dept: '总经办', user_userid: null, user_name: null, status: 'in_use', ip_address: null, mac_address: 'FF:FF:00:00:02:07', lvdun_id: null, usb_control_status: 'unmanaged', print_control_status: 'unknown', print_count: 0, remark: null },
+    ]
+
+    const diffRes = computeItAssetUsbControlDiffs(snapshot, existing)
+    expect(diffRes.printCounts).toEqual({ restricted: 3, allowed: 3, unmanaged: 1 })
+    expect(diffRes.diffs.map((d) => [d.assetNo, d.newPrintStatus])).toEqual([
+      ['TK-PC-0201', 'restricted'],
+      ['TK-PC-0202', 'restricted'],
+      ['TK-PC-0203', 'allowed'],
+      ['TK-PC-0204', 'restricted'],
+      ['TK-PC-0205', 'allowed'],
+      ['TK-PC-0207', 'unmanaged'],
+    ])
+
+    const plan = buildLvDunSyncPlan(snapshot, existing, [], { now: new Date('2026-11-30T02:00:00Z') })
+    expect(plan.updates.find((u) => u.assetNo === 'TK-PC-0203')).toMatchObject({
+      oldPrintControlStatus: 'restricted',
+      newPrintControlStatus: 'allowed',
+    })
+    expect(plan.updates.find((u) => u.assetNo === 'TK-PC-0207')).toMatchObject({
+      oldPrintControlStatus: 'unknown',
+      newPrintControlStatus: 'unmanaged',
     })
   })
 })

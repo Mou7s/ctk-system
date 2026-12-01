@@ -42,6 +42,8 @@ const SELECT_COLUMNS = `
   os_version,
   ip_address,
   mac_address,
+  usb_control_status,
+  print_control_status,
   DATE_FORMAT(warranty_date, '%Y-%m-%d') AS warranty_date,
   print_count,
   DATE_FORMAT(last_printed_at, '%Y-%m-%d %H:%i:%s') AS last_printed_at,
@@ -122,6 +124,18 @@ export function buildItAssetFilter(query: Record<string, unknown>) {
   if (status && status !== 'all') {
     conditions.push('status = ?')
     params.push(status)
+  }
+
+  const usbControlStatus = queryText(query.usbControlStatus).trim()
+  if (usbControlStatus && usbControlStatus !== 'all') {
+    conditions.push('usb_control_status = ?')
+    params.push(usbControlStatus)
+  }
+
+  const printControlStatus = queryText(query.printControlStatus).trim()
+  if (printControlStatus && printControlStatus !== 'all') {
+    conditions.push('print_control_status = ?')
+    params.push(printControlStatus)
   }
 
   const useDept = queryText(query.useDept).trim()

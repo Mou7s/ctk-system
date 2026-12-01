@@ -145,4 +145,44 @@ describe('IT asset read utils & all=true support', () => {
     expect(normalizeItAssetDept('品质部')).toBe('品质部')
     expect(origQuery.length).toBeGreaterThan(0)
   })
+
+  it('filters by usbControlStatus and maps usb_control_status to camelCase usbControlStatus', async () => {
+    state.query = { all: 'true', usbControlStatus: 'whitelist' }
+    state.rowsResult = [
+      { id: 10, asset_no: 'TK-PC-0010', asset_name: '办公台式机', usb_control_status: 'whitelist' },
+    ]
+
+    const res = await listItAssets({})
+    expect(res.code).toBe(200)
+    expect(res.rows[0].usbControlStatus).toBe('whitelist')
+    expect(state.sqlCalls[0].sql).toContain('usb_control_status')
+    expect(state.sqlCalls[0].sql).toContain('usb_control_status = ?')
+    expect(state.sqlCalls[0].params).toEqual(['whitelist'])
+
+    state.sqlCalls = []
+    state.query = { all: 'true', usbControlStatus: 'all' }
+    await listItAssets({})
+    expect(state.sqlCalls[0].sql).not.toContain('usb_control_status = ?')
+    expect(state.sqlCalls[0].params).toEqual([])
+  })
+
+  it('filters by printControlStatus and maps print_control_status to camelCase printControlStatus', async () => {
+    state.query = { all: 'true', printControlStatus: 'restricted' }
+    state.rowsResult = [
+      { id: 11, asset_no: 'TK-PC-0011', asset_name: '办公台式机', print_control_status: 'restricted' },
+    ]
+
+    const res = await listItAssets({})
+    expect(res.code).toBe(200)
+    expect(res.rows[0].printControlStatus).toBe('restricted')
+    expect(state.sqlCalls[0].sql).toContain('print_control_status')
+    expect(state.sqlCalls[0].sql).toContain('print_control_status = ?')
+    expect(state.sqlCalls[0].params).toEqual(['restricted'])
+
+    state.sqlCalls = []
+    state.query = { all: 'true', printControlStatus: 'all' }
+    await listItAssets({})
+    expect(state.sqlCalls[0].sql).not.toContain('print_control_status = ?')
+    expect(state.sqlCalls[0].params).toEqual([])
+  })
 })

@@ -46,4 +46,22 @@ describe('IT asset management page SFC & guards', () => {
     expect(source).toContain('all: true')
     expect(source).not.toMatch(/\bpageSize\s*:/)
   })
+
+  it('displays read-only USB & print control status columns, filters, detail preview and LvDun sync diff without form submission overwrite', () => {
+    expect(source).toContain("accessorKey: 'usbControlStatus', header: 'USB控制'")
+    expect(source).toContain('#usbControlStatus-cell')
+    expect(source).toContain('queryParams.usbControlStatus')
+    expect(source).toContain('usbControlFilterItems')
+    expect(source).toContain('getItAssetUsbStatusMeta')
+    expect(source).toContain('formUsbControlStatus')
+    expect(source).not.toContain('v-model="form.usbControlStatus"')
+
+    expect(source).toContain("accessorKey: 'printControlStatus', header: '打印控制'")
+    expect(source).toContain('#printControlStatus-cell')
+    expect(source).toContain('queryParams.printControlStatus')
+    expect(source).toContain('printControlFilterItems')
+    expect(source).toContain('getItAssetPrintStatusMeta')
+    expect(source).toContain('formPrintControlStatus')
+    expect(source).not.toContain('v-model="form.printControlStatus"')
+  })
 })

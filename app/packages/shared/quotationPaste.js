@@ -188,7 +188,11 @@ const TEMPLATE_15COL_WITHOUT_SEQUENCE = {
 }
 
 function normalizeValue(value) {
-  return String(value ?? '').replace(/\u00a0/g, ' ').trim()
+  return String(value ?? '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\s*\n\s*/g, ' ')
+    .trim()
 }
 
 function normalizeHeader(value) {
@@ -391,12 +395,69 @@ function buildLine(row, mapping, index) {
   }
 }
 
+function parseDelimitedTsvRows(text) {
+  const source = String(text || '').replace(/\r\n?/g, '\n')
+  const rows = []
+  let row = []
+  let cell = ''
+  let inQuotes = false
+  let atFieldStart = true
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (source[i + 1] === '"') {
+          cell += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        cell += ch
+      }
+      continue
+    }
+
+    if (atFieldStart && ch === '"') {
+      inQuotes = true
+      atFieldStart = false
+      continue
+    }
+
+    if (ch === '\t') {
+      row.push(cell)
+      cell = ''
+      atFieldStart = true
+      continue
+    }
+
+    if (ch === '\n') {
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+      atFieldStart = true
+      continue
+    }
+
+    cell += ch
+    atFieldStart = false
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell)
+    rows.push(row)
+  }
+
+  return rows
+}
+
 export function parseQuotationPasteGrid(text) {
-  const rows = String(text || '')
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map((row) => row.split('\t').map(normalizeValue))
-    .filter((row) => row.some((cell) => normalizeValue(cell) !== ''))
+  const rows = parseDelimitedTsvRows(text)
+    .map((row) => row.map(normalizeValue))
+    .filter((row) => row.some((cell) => cell !== ''))
   if (!rows.length) throw new Error('请先把 Excel 单元格粘贴到输入区域')
   return rows
 }

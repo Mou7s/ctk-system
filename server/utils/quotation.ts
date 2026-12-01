@@ -25,7 +25,13 @@ import {
 import { DEFAULT_QUOTATION_UNIT, formatQuotationOptionViolations, normalizeQuotationOptionValue, quotationOptionDisplayLabel, quotationOptionViolations } from './quotation-options'
 import { computeUsdPriceKpcs, computeUsdPricePc, parseDomesticQuotationWorkbook, parseQuotationWorkbook, type ParsedQuotationWorkbook, type QuotationLineInput } from './quotation-parser'
 import { normalizeQuotationValidity } from './quotation-validity'
-import { extractConflictSalespersons, findQuotationEndUserConflicts } from './quotation-end-user-conflict'
+import {
+  extractConflictHighestLevel,
+  extractConflictSalespersons,
+  findQuotationEndUserConflicts,
+  invalidateEndUserConflictIndex,
+  toMaskedEndUserConflictItems,
+} from './quotation-end-user-conflict'
 import { quotationPriceAdjustment } from '../../app/packages/shared/quotationAnalysis'
 import {
   attachQuotationApprovedNotify,
@@ -505,6 +511,50 @@ export async function listQuotationPaymentTermOptions(event: H3Event) {
   }, '获取报价单付款方式失败')
 }
 
+export const MAX_END_USER_OPTION_ROWS = 200
+
+/**
+ * 终端客户下拉选项：只取历史外贸报价单里实际填写过的非空 end_user。
+ * - 普通业务员仅返回本人历史填过的值（避免泄露其他业务员的终端客户）
+ * - 审核人/管理员（canViewAllQuotations）返回全量非空外贸终端客户
+ */
+export async function listQuotationEndUserOptions(event: H3Event) {
+  return withReadSession(event, 'QuotationEndUserOptions', async (session, pool) => {
+    if (!hasPermission(session, QUOTATION_PERMISSIONS.upload) && !hasPermission(session, QUOTATION_PERMISSIONS.list)) {
+      return apiError('没有报价单基础资料查询权限', 403)
+    }
+    const query = getQuery(event) as Record<string, unknown>
+    const keyword = queryText(query.keyword)
+    const requestedLimit = Number(query.limit)
+    const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.min(Math.floor(requestedLimit), MAX_END_USER_OPTION_ROWS)
+      : MAX_END_USER_OPTION_ROWS
+    const conditions = [
+      "q.business_type = 'FOREIGN'",
+      "q.status <> 'DELETED'",
+      "TRIM(COALESCE(q.end_user, '')) <> ''",
+    ]
+    const params: unknown[] = []
+    if (!canViewAllQuotations(session, 'FOREIGN')) {
+      conditions.push('q.salesperson_id = ?')
+      params.push(session.userId)
+    }
+    if (keyword) {
+      conditions.push("q.end_user LIKE CONCAT('%', ?, '%')")
+      params.push(keyword)
+    }
+    const [rows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
+      SELECT TRIM(q.end_user) AS name, COUNT(*) AS quoteCount, MAX(COALESCE(q.quote_date, DATE(q.create_time))) AS lastQuoteDate
+      FROM tk_quotation q
+      WHERE ${conditions.join(' AND ')}
+      GROUP BY TRIM(q.end_user)
+      ORDER BY MAX(COALESCE(q.quote_date, DATE(q.create_time))) DESC, COUNT(*) DESC, name ASC
+      LIMIT ?
+    `), [...params, limit])
+    return apiSuccess(rows.map((row) => String(row.name || '')).filter(Boolean), '查询成功')
+  }, '获取终端客户选项失败')
+}
+
 function queryFilters(query: Record<string, unknown>, session: AuthSession, canViewAll: boolean, businessType: QuotationBusinessType) {
   const conditions = ['q.status <> \'DELETED\'', 'q.business_type = ?']
   const params: unknown[] = [businessType]
@@ -633,7 +683,9 @@ export async function getQuotation(event: H3Event, businessType: QuotationBusine
       ? await findQuotationEndUserConflicts(pool, headerEndUser, header.salespersonId, id)
       : []
     const endUserConflictCount = rawConflicts.length
+    const endUserConflictHighestLevel = extractConflictHighestLevel(rawConflicts)
     const endUserConflictSalespersons = extractConflictSalespersons(rawConflicts)
+    const endUserConflictItems = toMaskedEndUserConflictItems(rawConflicts)
     const endUserConflicts = canViewAll ? rawConflicts : []
     return apiSuccess({
       ...header,
@@ -643,7 +695,9 @@ export async function getQuotation(event: H3Event, businessType: QuotationBusine
       rate: headerRate,
       quoteDate: headerQuoteDate,
       endUserConflictCount,
+      endUserConflictHighestLevel,
       endUserConflictSalespersons,
+      endUserConflictItems,
       endUserConflicts,
       ...reviewerCapabilities(session, quotation.header, businessType),
       lines: quotation.lines.map((line) => ({ ...mapLineRow(line), endUser: headerEndUser || line.end_user || '' })),
@@ -880,7 +934,10 @@ async function createQuotationHandler(event: H3Event, businessType: QuotationBus
       return businessResult
     },
     '报价单创建失败',
-    async () => runQuotationNotify('initial', notifyTarget, businessResult),
+    async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
+      await runQuotationNotify('initial', notifyTarget, businessResult)
+    },
   )
 }
 
@@ -941,7 +998,10 @@ async function updateQuotationDraftHandler(event: H3Event, businessType: Quotati
       return businessResult
     },
     '报价单草稿保存失败',
-    async () => runQuotationNotify('initial', notifyTarget, businessResult),
+    async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
+      await runQuotationNotify('initial', notifyTarget, businessResult)
+    },
   )
 }
 
@@ -956,6 +1016,7 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
   const requestPart = (parts || []).find((part) => part.name === 'requestId' && !part.filename)
   const actionPart = (parts || []).find((part) => part.name === 'action' && !part.filename)
   const idPart = (parts || []).find((part) => part.name === 'id' && !part.filename)
+  const endUserPart = (parts || []).find((part) => part.name === 'endUser' && !part.filename)
   const action = actionPart ? Buffer.from(actionPart.data).toString('utf8').trim() : 'submit'
   // 带 id = 用上传的 Excel 覆盖已有的草稿/已退回单据（业务员改完重新上传），不带 = 新建
   const targetId = idPart ? Number(Buffer.from(idPart.data).toString('utf8').trim()) : 0
@@ -972,6 +1033,11 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
       ? parseDomesticQuotationWorkbook(file.data, file.filename || '内贸报价单.xlsx')
       : parseQuotationWorkbook(file.data, file.filename || '报价单.xlsx', { requireLatestTemplate: true })
     parsed.city = businessType === 'FOREIGN' ? boundedText(parsed.city, '城市 / City', 128) : ''
+    if (businessType === 'FOREIGN' && endUserPart) {
+      const overriddenEndUser = boundedText(Buffer.from(endUserPart.data).toString('utf8'), '终端客户', 255)
+      parsed.endUser = overriddenEndUser
+      parsed.lines.forEach((line) => { line.endUser = overriddenEndUser })
+    }
     if (businessType === 'DOMESTIC') {
       parsed.customerAddress = boundedText(parsed.customerAddress, '客户地址', 500)
       parsed.customerPhone = boundedText(parsed.customerPhone, '客户电话', 64)
@@ -997,7 +1063,7 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
     `quotation:${businessType}:upload:${action}`,
     permissions.upload,
     requestKey,
-    { businessType, filename: file.filename, size: file.data.length, fingerprint, action, customerStyle: parsed.customerStyle },
+    { businessType, filename: file.filename, size: file.data.length, fingerprint, action, customerStyle: parsed.customerStyle, endUser: parsed.endUser },
     async (session, connection) => {
       const saved = await saveSourceFile(file)
       try {
@@ -1097,7 +1163,10 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
       }
     },
     '报价单上传失败',
-    async () => runQuotationNotify('initial', notifyTarget, businessResult),
+    async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
+      await runQuotationNotify('initial', notifyTarget, businessResult)
+    },
   )
 }
 
@@ -1313,6 +1382,7 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
     },
     '报价单审核失败',
     async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
       if (notifyStage) await runQuotationNotify(notifyStage, notifyTarget, businessResult)
       if (returnTarget) await runQuotationReturnNotify(returnTarget, returnRecipients, businessResult)
       if (approvedNotifyTarget) await runQuotationApprovedNotify(approvedNotifyTarget, approvedApplicantId, businessResult)
@@ -2476,7 +2546,10 @@ async function submitQuotationDraftHandler(event: H3Event, businessType: Quotati
       return businessResult
     },
     '提交初审失败',
-    async () => runQuotationNotify('initial', notifyTarget, businessResult),
+    async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
+      await runQuotationNotify('initial', notifyTarget, businessResult)
+    },
   )
 }
 
@@ -2510,6 +2583,9 @@ async function withdrawQuotationHandler(event: H3Event, businessType: QuotationB
       return apiSuccess({ id: quotationId, quoteNo: quotation.header.quote_no, status: 'DRAFT', statusLabel: statusLabel('DRAFT') }, '报价单已成功撤回为草稿')
     },
     '撤回报价单失败',
+    async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
+    },
   )
 }
 
@@ -2553,6 +2629,9 @@ async function deleteQuotationHandler(event: H3Event, businessType: QuotationBus
       return apiSuccess({ id: quotationId }, '报价单草稿已删除')
     },
     '删除报价单草稿失败',
+    async () => {
+      if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
+    },
   )
 }
 

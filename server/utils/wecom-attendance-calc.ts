@@ -81,6 +81,15 @@ export type EmployeeAttendanceSummary = {
   anomalyDays: number
 }
 
+export type DailyPunchDetail = {
+  time: string
+  schTime: string
+  checkinType: string
+  status: 'normal' | 'missing' | 'late' | 'early' | 'anomaly'
+  label: string
+  note: string
+}
+
 export type DailyAttendanceRow = {
   userid: string
   employeeCode: string
@@ -94,6 +103,8 @@ export type DailyAttendanceRow = {
   shiftType: string
   punchCount: number
   punchesText: string
+  missingSlotsText: string
+  allPunches: DailyPunchDetail[]
   rawHours: number
   regularHours: number
   weekdayOvertimeHours: number
@@ -420,6 +431,8 @@ export type WorkshopShiftAnalysis = {
   shiftType: string
   punchCount: number
   punchesText: string
+  missingSlotsText: string
+  allPunches: DailyPunchDetail[]
   rawHours: number
   regularHours: number
   weekdayOvertimeHours: number
@@ -472,12 +485,19 @@ export function analyzeWorkshopShift(
     nomStartTs = t0
   }
 
-  const punchesText = pts
-    .map((ts) => {
-      const pp = unixToUtc8Parts(ts)
-      return pp.date === workDate ? pp.hms : `次${pp.hms}`
-    })
-    .join(' / ')
+  const allPunches: DailyPunchDetail[] = pts.map((ts) => {
+    const pp = unixToUtc8Parts(ts)
+    return {
+      time: pp.date === workDate ? pp.hms : `次${pp.hms}`,
+      schTime: '',
+      checkinType: '打卡',
+      status: 'normal',
+      label: '正常',
+      note: '',
+    }
+  })
+  const punchesText = allPunches.map((p) => p.time).join(' / ')
+  const missingSlotsText = pts.length < 2 ? '仅1次打卡(缺配对下班/上班卡)' : ''
 
   let status = '正常'
   let rawHours = 0
@@ -585,6 +605,8 @@ export function analyzeWorkshopShift(
     shiftType,
     punchCount: pts.length,
     punchesText,
+    missingSlotsText,
+    allPunches,
     rawHours,
     regularHours: round2(regularHours),
     weekdayOvertimeHours: round2(weekdayOvertimeHours),
@@ -758,6 +780,259 @@ export function formatOfficeExceptions(exInfos: any[]): {
   }
 }
 
+export type OfficeRawPunchItem = {
+  checkin_type?: string
+  exception_type?: string
+  checkin_time?: number
+  sch_checkin_time?: number
+  notes?: string
+}
+
+/**
+ * 兜底修正旧规则（下午最早打卡设在 12:45）造成的历史午间早打缺卡：
+ * 员工 12:15~12:44 吃完饭回来打卡被企微归并到 12:00 下班卡，导致 13:30 报缺卡且只算 5h。
+ * 仅在「当天仅缺 13:30 卡、早晚卡齐全、中午打卡在 12:15:00~12:44:59 且无旷工」时触发，
+ * 精准剔除缺卡异常（保留迟到/早退），并按早晚实际打卡时间还原有效工时。
+ */
+export function reconcileOfficeNoonEarlyPunch(params: {
+  ymd: string
+  exceptionInfos: any[]
+  rawPunches: OfficeRawPunchItem[]
+  rawWorkH: number
+  stdWorkH: number
+}): {
+  reconciled: boolean
+  exceptionInfos: any[]
+  rawWorkH: number
+  punchesText: string | null
+} {
+  const { ymd, exceptionInfos, rawPunches, rawWorkH, stdWorkH } = params
+  if (!Array.isArray(exceptionInfos) || !exceptionInfos.length || !Array.isArray(rawPunches) || !rawPunches.length) {
+    return { reconciled: false, exceptionInfos, rawWorkH, punchesText: null }
+  }
+
+  const missEx = exceptionInfos.find((ex) => Number(ex?.exception) === 3 && Number(ex?.count || 0) > 0)
+  const hasAbsent = exceptionInfos.some((ex) => Number(ex?.exception) === 4 && (Number(ex?.count || 0) > 0 || Number(ex?.duration || 0) > 0))
+  if (!missEx || Number(missEx.count) !== 1 || hasAbsent) {
+    return { reconciled: false, exceptionInfos, rawWorkH, punchesText: null }
+  }
+
+  const missingSlots = rawPunches.filter((p) => p.exception_type === '未打卡')
+
+  const findValidPunchBySch = (targetHms: string) =>
+    rawPunches.find((p) => {
+      if (p.exception_type === '未打卡') return false
+      const sch = Number(p.sch_checkin_time || 0)
+      const actual = Number(p.checkin_time || 0)
+      return sch > 0 && actual > 0 && unixToUtc8Parts(sch).hms === targetHms
+    })
+
+  const morning = findValidPunchBySch('08:00:00')
+  const noon = findValidPunchBySch('12:00:00')
+  const afternoon = findValidPunchBySch('13:30:00')
+  const evening = findValidPunchBySch('17:30:00')
+
+  // 情况 A：已通过企微补录接口（add_checkin_record）校准完成，rawPunches 四笔卡均正常，但企微历史 daydata 缓存仍滞后报缺卡
+  const isCalibratedFullPunches = missingSlots.length === 0 && Boolean(morning && noon && afternoon && evening)
+
+  // 情况 B：尚未补录，rawPunches 仅缺 13:30:00 一笔，且中午卡落在 12:15:00~12:44:59（旧规则吞卡区间）
+  let isUnpatchedNoonEarly = false
+  if (!isCalibratedFullPunches && missingSlots.length === 1 && morning && noon && evening) {
+    const missingSch = Number(missingSlots[0]?.sch_checkin_time || 0)
+    const noonTs = Number(noon.checkin_time)
+    const noonWindowStart = makeUtc8Ts(ymd, 12, 15, 0)
+    const noonWindowEnd = makeUtc8Ts(ymd, 12, 44, 59)
+    isUnpatchedNoonEarly = Boolean(
+      missingSch
+      && unixToUtc8Parts(missingSch).hms === '13:30:00'
+      && noonTs >= noonWindowStart
+      && noonTs <= noonWindowEnd,
+    )
+  }
+
+  if (!isCalibratedFullPunches && !isUnpatchedNoonEarly) {
+    return { reconciled: false, exceptionInfos, rawWorkH, punchesText: null }
+  }
+
+  const morningTs = Number(morning!.checkin_time)
+  const noonTs = Number(noon!.checkin_time)
+  const eveningTs = Number(evening!.checkin_time)
+  const ts0800 = makeUtc8Ts(ymd, 8, 0, 0)
+  const ts1200 = makeUtc8Ts(ymd, 12, 0, 0)
+  const ts1330 = makeUtc8Ts(ymd, 13, 30, 0)
+  const ts1730 = makeUtc8Ts(ymd, 17, 30, 0)
+
+  const amHours = Math.max(0, Math.min(4, (ts1200 - Math.max(ts0800, morningTs)) / 3600))
+  const pmHours = Math.max(0, Math.min(4, (Math.min(ts1730, eveningTs) - ts1330) / 3600))
+  const capH = stdWorkH > 0 ? stdWorkH : 8
+  const reconciledRawWorkH = round2(Math.max(rawWorkH, Math.min(capH, amHours + pmHours)))
+
+  const filteredExceptions = exceptionInfos.filter((ex) => Number(ex?.exception) !== 3)
+  const punchTimes = isCalibratedFullPunches
+    ? [morningTs, noonTs, Number(afternoon!.checkin_time), eveningTs]
+    : [morningTs, noonTs, eveningTs]
+  const punchesText = punchTimes.map((ts) => unixToUtc8Parts(ts).hms).join(' / ')
+
+  return {
+    reconciled: true,
+    exceptionInfos: filteredExceptions,
+    rawWorkH: reconciledRawWorkH,
+    punchesText,
+  }
+}
+
+function simplifyCheckinTypeForMissing(checkinType: string): string {
+  const t = checkinType.trim()
+  if (!t) return ''
+  if (t.endsWith('打卡') && t.length > 2) return t.slice(0, -2)
+  return t
+}
+
+/**
+ * 将办公室/固定班单日原始打卡记录（checkin/getcheckindata）转换为前端与导出所需的明细：
+ * - `allPunches`：按 `sch_checkin_time || checkin_time` 升序排列的当天全部打卡/缺卡槽位
+ * - `missingSlotsText`：具体漏卡说明（如 "12:00下班缺卡、13:30上班缺卡"）；经午间早打校准消除后为空字符串
+ * - `punchesText`：当天所有实际打卡时间点（无原始流水时回退到 `earliest ~ latest`）
+ */
+export function buildOfficeDayPunchDetails(params: {
+  ymd: string
+  rawPunches: OfficeRawPunchItem[]
+  noonReconciled?: boolean
+  fallbackEarliest?: string
+  fallbackLatest?: string
+}): {
+  allPunches: DailyPunchDetail[]
+  missingSlotsText: string
+  punchesText: string
+} {
+  const { ymd, rawPunches, noonReconciled = false, fallbackEarliest = '', fallbackLatest = '' } = params
+  const fallbackText = fallbackEarliest && fallbackLatest && fallbackEarliest !== fallbackLatest
+    ? `${fallbackEarliest} ~ ${fallbackLatest}`
+    : fallbackEarliest || ''
+
+  if (!Array.isArray(rawPunches) || !rawPunches.length) {
+    return {
+      allPunches: [],
+      missingSlotsText: '',
+      punchesText: fallbackText,
+    }
+  }
+
+  const sorted = [...rawPunches].sort((a, b) => {
+    const ta = Number(a?.sch_checkin_time || a?.checkin_time || 0)
+    const tb = Number(b?.sch_checkin_time || b?.checkin_time || 0)
+    return ta - tb
+  })
+
+  const hasUnpatched1330Missing = noonReconciled && sorted.some((p) => {
+    const exType = String(p?.exception_type || '').trim()
+    const schTs = Number(p?.sch_checkin_time || 0)
+    return (exType === '未打卡' || exType.includes('未打卡')) && schTs > 0 && unixToUtc8Parts(schTs).hms === '13:30:00'
+  })
+  const noonWindowStart = makeUtc8Ts(ymd, 12, 15, 0)
+  const noonWindowEnd = makeUtc8Ts(ymd, 12, 44, 59)
+
+  const allPunches: DailyPunchDetail[] = []
+  const missingParts: string[] = []
+  const actualTimes: string[] = []
+
+  for (const p of sorted) {
+    const schTs = Number(p?.sch_checkin_time || 0)
+    const actualTs = Number(p?.checkin_time || 0)
+    const schParts = schTs > 0 ? unixToUtc8Parts(schTs) : null
+    const schTime = schParts ? schParts.hms.slice(0, 5) : ''
+    const checkinType = String(p?.checkin_type || '').trim() || '打卡'
+    const exType = String(p?.exception_type || '').trim()
+    const rawNote = String(p?.notes || '').trim()
+    const isMissingRaw = exType === '未打卡' || exType.includes('未打卡')
+
+    // 午间早打校准：未补录的 13:30 缺卡槽位不再标为 missing
+    if (isMissingRaw && noonReconciled && schTime === '13:30') {
+      const note = [rawNote, '午间早打已自动校准'].filter(Boolean).join('；')
+      allPunches.push({
+        time: '',
+        schTime,
+        checkinType,
+        status: 'normal',
+        label: '已校准',
+        note,
+      })
+      continue
+    }
+
+    if (isMissingRaw) {
+      const shortType = simplifyCheckinTypeForMissing(checkinType)
+      const missText = schTime
+        ? `${schTime}${shortType}缺卡`
+        : `${shortType || checkinType}缺卡`
+      missingParts.push(missText)
+      allPunches.push({
+        time: '',
+        schTime,
+        checkinType,
+        status: 'missing',
+        label: '缺卡',
+        note: rawNote,
+      })
+      continue
+    }
+
+    const actualParts = actualTs > 0 ? unixToUtc8Parts(actualTs) : null
+    const timeStr = actualParts
+      ? (actualParts.date === ymd ? actualParts.hms : `次${actualParts.hms}`)
+      : ''
+    if (timeStr) actualTimes.push(timeStr)
+
+    let status: DailyPunchDetail['status'] = 'normal'
+    let label = '正常'
+    if (exType) {
+      if (exType.includes('时间异常')) {
+        if (checkinType.includes('上班') && schTs > 0 && actualTs > schTs) {
+          status = 'late'
+          label = '迟到'
+        } else if (checkinType.includes('下班') && schTs > 0 && actualTs < schTs) {
+          status = 'early'
+          label = '早退'
+        } else {
+          status = 'anomaly'
+          label = exType
+        }
+      } else if (exType.includes('地点异常')) {
+        status = 'anomaly'
+        label = '地点异常'
+      } else {
+        status = 'anomaly'
+        label = exType
+      }
+    }
+
+    let note = rawNote
+    if (
+      hasUnpatched1330Missing
+      && schTime === '12:00'
+      && actualTs >= noonWindowStart
+      && actualTs <= noonWindowEnd
+    ) {
+      note = [rawNote, '含午间提前打卡(12:15~12:44已校准)'].filter(Boolean).join('；')
+    }
+
+    allPunches.push({
+      time: timeStr,
+      schTime,
+      checkinType,
+      status,
+      label,
+      note,
+    })
+  }
+
+  return {
+    allPunches,
+    missingSlotsText: missingParts.join('、'),
+    punchesText: actualTimes.length ? actualTimes.join(' / ') : fallbackText,
+  }
+}
+
 export async function calculateWecomAttendanceReport(
   pool: Pool = getMysqlPool(),
   query: WecomAttendanceQuery,
@@ -881,10 +1156,12 @@ export async function calculateWecomAttendanceReport(
   const chunks = splitDateChunks(startDate, endDate, 30)
   const allUids = targets.map((t) => t.userid)
   const wsUids = targets.filter((t) => t.calcMode === '车间工时').map((t) => t.userid)
+  const officeUids = targets.filter((t) => t.calcMode === '企微规则').map((t) => t.userid)
 
-  // 2 & 3. Fetch WeCom daydata (ALL targets) & raw punches (Workshop targets) in parallel
+  // 2 & 3. Fetch WeCom daydata (ALL targets) & raw punches (Workshop + Office/Guard targets) in parallel
   const daydataByUser = new Map<string, any[]>()
   const wsPunchesByUser = new Map<string, number[]>()
+  const officeRawByUserDate = new Map<string, OfficeRawPunchItem[]>()
 
   const tasks: Array<() => Promise<void>> = []
   for (const chunk of chunks) {
@@ -923,6 +1200,34 @@ export async function calculateWecomAttendanceReport(
             if (!uid) continue
             if (!wsPunchesByUser.has(uid)) wsPunchesByUser.set(uid, [])
             wsPunchesByUser.get(uid)!.push(Number(r.checkin_time))
+          }
+        })
+      }
+    }
+    if (officeUids.length) {
+      for (let i = 0; i < officeUids.length; i += BATCH_USERS) {
+        const batch = officeUids.slice(i, i + BATCH_USERS)
+        tasks.push(async () => {
+          const res = await postWecom(token, 'checkin/getcheckindata', {
+            opencheckindatatype: 3,
+            starttime: st,
+            endtime: et,
+            useridlist: batch,
+          })
+          for (const r of res?.checkindata || []) {
+            const uid = String(r?.userid || '').trim()
+            const refTs = Number(r?.sch_checkin_time || r?.checkin_time || 0)
+            if (!uid || !refTs) continue
+            const dt = unixToUtc8Parts(refTs).date
+            const key = `${uid}|${dt}`
+            if (!officeRawByUserDate.has(key)) officeRawByUserDate.set(key, [])
+            officeRawByUserDate.get(key)!.push({
+              checkin_type: r?.checkin_type,
+              exception_type: r?.exception_type,
+              checkin_time: Number(r?.checkin_time || 0),
+              sch_checkin_time: Number(r?.sch_checkin_time || 0),
+              notes: String(r?.notes || '').trim(),
+            })
           }
         })
       }
@@ -1111,6 +1416,8 @@ export async function calculateWecomAttendanceReport(
               : analyzed.shiftType,
           punchCount: analyzed.punchCount,
           punchesText: analyzed.punchesText,
+          missingSlotsText: analyzed.missingSlotsText,
+          allPunches: analyzed.allPunches,
           rawHours: analyzed.rawHours,
           regularHours: analyzed.regularHours,
           weekdayOvertimeHours: analyzed.weekdayOvertimeHours,
@@ -1144,6 +1451,8 @@ export async function calculateWecomAttendanceReport(
           shiftType: '请假/审批',
           punchCount: 0,
           punchesText: '',
+          missingSlotsText: '',
+          allPunches: [],
           rawHours: 0,
           regularHours: 0,
           weekdayOvertimeHours: 0,
@@ -1242,8 +1551,19 @@ export async function calculateWecomAttendanceReport(
         const dayType = Number(d?.base_info?.day_type ?? 0) // 0=工作日, 1=休息日
         const sumInfo = d?.summary_info || {}
         const checkinCount = Number(sumInfo.checkin_count || 0)
-        const rawWorkH = round2(Number(sumInfo.regular_work_sec || 0) / 3600)
+        const origRawWorkH = round2(Number(sumInfo.regular_work_sec || 0) / 3600)
         const stdWorkH = round2(Number(sumInfo.standard_work_sec || 0) / 3600)
+
+        const noonFix = !isGuard && dayType === 0
+          ? reconcileOfficeNoonEarlyPunch({
+              ymd,
+              exceptionInfos: d?.exception_infos || [],
+              rawPunches: officeRawByUserDate.get(`${emp.userid}|${ymd}`) || [],
+              rawWorkH: origRawWorkH,
+              stdWorkH,
+            })
+          : { reconciled: false, exceptionInfos: d?.exception_infos || [], rawWorkH: origRawWorkH, punchesText: null }
+        const rawWorkH = noonFix.rawWorkH
 
         const otInfo = d?.ot_info || {}
         const otWorkSec = Number(otInfo.workday_over_as_vacation || 0) + Number(otInfo.workday_over_as_money || 0)
@@ -1282,7 +1602,7 @@ export async function calculateWecomAttendanceReport(
         }
 
         const spDay = spByDate.get(ymd)
-        const ex = formatOfficeExceptions(d?.exception_infos || [])
+        const ex = formatOfficeExceptions(noonFix.exceptionInfos)
 
         if (dayType === 0 && !isStatHoliday) shouldAttendDays += 1
         if (dayType === 1 && checkinCount === 0 && !spDay) continue
@@ -1318,7 +1638,15 @@ export async function calculateWecomAttendanceReport(
 
         const earliest = formatSecHms(Number(sumInfo.earliest_time || 0))
         const latest = formatSecHms(Number(sumInfo.lastest_time || 0))
-        const punchesText = earliest && latest && earliest !== latest ? `${earliest} ~ ${latest}` : earliest || ''
+        const dayRawPunches = officeRawByUserDate.get(`${emp.userid}|${ymd}`) || []
+        const punchDetails = buildOfficeDayPunchDetails({
+          ymd,
+          rawPunches: dayRawPunches,
+          noonReconciled: noonFix.reconciled,
+          fallbackEarliest: earliest,
+          fallbackLatest: latest,
+        })
+        const punchesText = noonFix.punchesText || punchDetails.punchesText
         const dayOt = round2(workdayOtH + weekendOtH + holidayOtH)
 
         const row: DailyAttendanceRow = {
@@ -1338,6 +1666,8 @@ export async function calculateWecomAttendanceReport(
               : String(d?.base_info?.rule_info?.schedulename || '固定班'),
           punchCount: checkinCount,
           punchesText,
+          missingSlotsText: punchDetails.missingSlotsText,
+          allPunches: punchDetails.allPunches,
           rawHours: rawWorkH,
           regularHours: regH,
           weekdayOvertimeHours: round2(workdayOtH),

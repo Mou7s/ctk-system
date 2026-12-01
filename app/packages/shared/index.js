@@ -92,6 +92,8 @@ export {
   generateRandomDigitPassword,
 } from './pinyinInitials.js';
 export {
+  buildEndUserCorpusStats,
+  evaluateQuotationEndUserConflict,
   extractEndUserMatchProfile,
   isQuotationEndUserConflict,
 } from './quotationEndUserConflict.js';
@@ -116,11 +118,15 @@ export {
 export {
   IT_ASSET_DEVICE_TYPES,
   IT_ASSET_STATUSES,
+  IT_ASSET_USB_STATUSES,
+  IT_ASSET_PRINT_STATUSES,
   IT_ASSET_LABEL_SPEC,
   IT_ASSET_QR_MODES,
   normalizeItAssetTopReserveMm,
   getItAssetDeviceTypeLabel,
   getItAssetStatusMeta,
+  getItAssetUsbStatusMeta,
+  getItAssetPrintStatusMeta,
   formatItAssetModelText,
   formatItAssetHardwareSummary,
   buildItAssetQrPayload,

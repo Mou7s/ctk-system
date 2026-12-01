@@ -129,6 +129,18 @@ export const NITRO_JOBS: NitroJobDef[] = [
     envKey: 'NUXT_NITRO_JOB_WECOM_EMPLOYEE_SYNC',
     run: async (dryRun) => (await import('./wecom-employee-sync')).wecomEmployeeSyncJob.run(dryRun),
   },
+  {
+    key: 'itAssetUsbSync',
+    jobId: 117,
+    name: 'IT资产绿盾USB控制状态同步',
+    oldTarget: 'TkTask.syncItAssetUsbControl()',
+    nitroTarget: 'Nitro.itAssetUsbSync()',
+    intervalMs: 86_400_000,
+    skipScheduler: true,
+    configKey: 'nitro.job.itAssetUsbSync',
+    envKey: 'NUXT_NITRO_JOB_IT_ASSET_USB_SYNC',
+    run: async (dryRun) => (await import('./it-asset-usb-sync')).itAssetUsbSyncJob.run(dryRun),
+  },
 ]
 
 export const NITRO_JOB_MAP = new Map(NITRO_JOBS.map((j) => [j.key, j]))

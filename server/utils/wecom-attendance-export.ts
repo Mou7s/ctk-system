@@ -208,7 +208,7 @@ export function buildWecomAttendanceWorkbook(report: WecomAttendanceReport): XLS
     '工号', '姓名', '部门', '财务分组', '考勤规则组', '核算模式', '日期',
     '班别', '打卡次数', '原始打卡时间点',
     '有效总工时(h)', '正班工时(h)', '平时加班(h)', '周末加班(h)', '法定节假日加班(h)',
-    '迟到(分)', '早退(分)', '旷工(天)', '夜班补贴', '夜班补贴说明', '企微请假/补卡', '状态',
+    '迟到(分)', '早退(分)', '旷工(天)', '夜班补贴', '夜班补贴说明', '企微请假/补卡', '状态', '漏卡明细',
   ]
   const s2Rows: (string | number)[][] = [
     s2Headers,
@@ -217,28 +217,30 @@ export function buildWecomAttendanceWorkbook(report: WecomAttendanceReport): XLS
       d.shiftType, d.punchCount, d.punchesText,
       d.rawHours, d.regularHours, d.weekdayOvertimeHours, d.weekendOvertimeHours, d.holidayOvertimeHours,
       d.lateMinutes, d.earlyMinutes, d.absentDays, d.nightAllowance, d.nightAllowanceNote, d.leaveText, d.status,
+      d.missingSlotsText || '',
     ]),
   ]
   const ws2 = XLSX.utils.aoa_to_sheet(s2Rows)
   styleTableSheet(
     ws2,
-    [10, 11, 16, 12, 24, 11, 12, 14, 10, 36, 12, 11, 11, 11, 14, 9, 9, 9, 10, 20, 22, 16],
+    [10, 11, 16, 12, 24, 11, 12, 14, 10, 36, 12, 11, 11, 11, 14, 9, 9, 9, 10, 20, 22, 16, 24],
     { headerRowIdx: 0, leftAlignMaxCol: 5 },
   )
   XLSX.utils.book_append_sheet(wb, ws2, '每日考勤明细')
 
   // Sheet 3: 漏卡与异常待核
-  const s3Headers = ['日期', '工号', '姓名', '部门', '财务分组', '考勤规则组', '班别', '状态', '原始打卡时间点', '企微请假/补卡']
+  const s3Headers = ['日期', '工号', '姓名', '部门', '财务分组', '考勤规则组', '班别', '状态', '漏卡明细', '原始打卡时间点', '企微请假/补卡']
   const s3Rows: (string | number)[][] = [
     s3Headers,
     ...report.anomalies.map((d) => [
-      d.date, d.employeeCode || '', d.name, d.dept, d.financeGroup, d.groupName, d.shiftType, d.status, d.punchesText, d.leaveText,
+      d.date, d.employeeCode || '', d.name, d.dept, d.financeGroup, d.groupName, d.shiftType, d.status,
+      d.missingSlotsText || '', d.punchesText, d.leaveText,
     ]),
   ]
   const ws3 = XLSX.utils.aoa_to_sheet(s3Rows)
   styleTableSheet(
     ws3,
-    [12, 10, 11, 16, 12, 24, 14, 18, 36, 22],
+    [12, 10, 11, 16, 12, 24, 14, 18, 24, 36, 22],
     { headerRowIdx: 0, leftAlignMaxCol: 5 },
   )
   XLSX.utils.book_append_sheet(wb, ws3, '漏卡与异常待核')
