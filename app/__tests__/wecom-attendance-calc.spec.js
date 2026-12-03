@@ -1,13 +1,19 @@
 import * as XLSX from 'xlsx-js-style'
 import { describe, expect, it } from 'vitest'
 import {
+  analyzeGuardShift,
   analyzeWorkshopShift,
   buildOfficeDayPunchDetails,
   classifyCalendarDay,
+  clusterGuardShifts,
+  clusterWorkshopShifts,
   countExpectedWorkdays,
   defaultFinanceGroupForWecomGroup,
   formatOfficeExceptions,
+  reconcileKitchenCanteenLegacyRule,
+  reconcileOfficeLegacySixPunchRule,
   reconcileOfficeNoonEarlyPunch,
+  resolveDayDivisor,
 } from '../../server/utils/wecom-attendance-calc'
 import { buildWecomAttendanceWorkbook } from '../../server/utils/wecom-attendance-export'
 
@@ -242,6 +248,222 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
     expect(calibratedLag.rawWorkH).toBe(8)
     expect(formatOfficeExceptions(calibratedLag.exceptionInfos).status).toBe('正常')
     expect(calibratedLag.punchesText).toBe('07:52:03 / 12:26:40 / 13:10:00 / 17:33:46')
+  })
+
+  it('uses 10h/11.5h day divisors for kitchen/canteen groups and reconciles pre-switch legacy rule days', () => {
+    expect(resolveDayDivisor('月薪', 26)).toBe(10)
+    expect(resolveDayDivisor('月薪', 27)).toBe(11.5)
+    expect(resolveDayDivisor('月薪', 22)).toBe(8)
+    expect(resolveDayDivisor('保安', 31)).toBe(12)
+
+    const ymd = '2026-11-02'
+    // 1. Kitchen staff on pre-switch legacy group (18): 05:52 / 18:04 -> normal 10h, clears legacy missing/absent/late
+    const kitchenOk = reconcileKitchenCanteenLegacyRule({
+      ymd,
+      empGroupId: 26,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [
+        { exception: 1, count: 1, duration: 240 },
+        { exception: 3, count: 2 },
+        { exception: 4, count: 1, duration: 4 * 3600 },
+      ],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '05:52:35'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '12:00:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '18:04:30'), sch_checkin_time: ts(ymd, '18:00:00') },
+      ],
+      rawWorkH: 0,
+      stdWorkH: 10,
+    })
+    expect(kitchenOk.reconciled).toBe(true)
+    expect(kitchenOk.rawWorkH).toBe(10)
+    expect(kitchenOk.stdWorkH).toBe(10)
+    expect(formatOfficeExceptions(kitchenOk.exceptionInfos).status).toBe('正常')
+
+    // 2. Kitchen single punch -> keeps missing punch, 0h
+    const kitchenSingle = reconcileKitchenCanteenLegacyRule({
+      ymd: '2026-11-07',
+      empGroupId: 26,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: [
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts('2026-11-07', '14:44:07'), sch_checkin_time: ts('2026-11-07', '12:00:00') },
+      ],
+      rawWorkH: 0,
+      stdWorkH: 3,
+    })
+    expect(kitchenSingle.reconciled).toBe(true)
+    expect(kitchenSingle.rawWorkH).toBe(0)
+    expect(formatOfficeExceptions(kitchenSingle.exceptionInfos).status).toBe('缺卡1次')
+
+    // 3. Canteen supper staff on legacy group (18): 07:55 / 18:04 / 23:55 -> normal 11.5h
+    const supperOk = reconcileKitchenCanteenLegacyRule({
+      ymd,
+      empGroupId: 27,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [
+        { exception: 3, count: 1 },
+        { exception: 4, count: 1, duration: 4 * 3600 },
+      ],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:55:50'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '18:04:32'), sch_checkin_time: ts(ymd, '18:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '23:55:38'), sch_checkin_time: ts(ymd, '20:00:00') },
+      ],
+      rawWorkH: 6,
+      stdWorkH: 10,
+    })
+    expect(supperOk.reconciled).toBe(true)
+    expect(supperOk.rawWorkH).toBe(11.5)
+    expect(supperOk.stdWorkH).toBe(11.5)
+    expect(formatOfficeExceptions(supperOk.exceptionInfos).status).toBe('正常')
+
+    // 4. Already on new group (26 === 26) -> does NOT reconcile
+    const alreadyNew = reconcileKitchenCanteenLegacyRule({
+      ymd: '2026-11-21',
+      empGroupId: 26,
+      historicalRuleGroupId: 26,
+      dayType: 0,
+      exceptionInfos: [{ exception: 4, count: 1, duration: 10 * 3600 }],
+      rawPunches: [],
+      rawWorkH: 0,
+      stdWorkH: 10,
+    })
+    expect(alreadyNew.reconciled).toBe(false)
+  })
+
+  it('clusters and analyzes guard free-punch shifts (12h=1d, 6h=0.5d, day-to-night 18h=1.5d)', () => {
+    // Day-to-night handover on 2026-11-09: 07:16~13:30 (6h) + 19:02~next 07:30 (12h) => 2 shifts totaling 18h = 1.5d
+    const shifts = clusterGuardShifts([
+      ts('2026-11-09', '07:16:55'),
+      ts('2026-11-09', '13:30:58'),
+      ts('2026-11-09', '19:02:56'),
+      ts('2026-11-10', '07:30:55'),
+    ], '2026-11-01')
+    expect(shifts).toHaveLength(2)
+    const am = analyzeGuardShift(shifts[0])
+    const pm = analyzeGuardShift(shifts[1])
+    expect(am.regularHours).toBe(6)
+    expect(pm.regularHours).toBe(12)
+    expect((am.regularHours + pm.regularHours) / 12).toBe(1.5)
+
+    // First day of month: night-shift exit at 07:30 followed by 19:06->next 07:30 should skip 07:30
+    const nightMonthStart = clusterGuardShifts([
+      ts('2026-11-01', '07:30:50'),
+      ts('2026-11-01', '19:06:10'),
+      ts('2026-11-02', '07:30:44'),
+    ], '2026-11-01')
+    expect(nightMonthStart).toHaveLength(1)
+    expect(analyzeGuardShift(nightMonthStart[0]).regularHours).toBe(12)
+
+    // First day of month: day-shift 07:16->19:32 should NOT skip 07:16
+    const dayMonthStart = clusterGuardShifts([
+      ts('2026-11-01', '07:16:27'),
+      ts('2026-11-01', '19:32:43'),
+      ts('2026-11-02', '07:08:49'),
+      ts('2026-11-02', '20:08:49'),
+    ], '2026-11-01')
+    expect(dayMonthStart).toHaveLength(2)
+    expect(analyzeGuardShift(dayMonthStart[0]).regularHours).toBe(12)
+    expect(analyzeGuardShift(dayMonthStart[1]).regularHours).toBe(12)
+  })
+
+  it('reconciles pre-switch legacy 6-punch days for groups 22/23/28/29 without touching group 30', () => {
+    const ymd = '2026-11-04'
+    // Group 28: normal 07:50~17:53 day without evening overtime -> clears fake 2h absent and restores 8h
+    const noOt = reconcileOfficeLegacySixPunchRule({
+      ymd,
+      empGroupId: 28,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [{ exception: 3, count: 2 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:50:30'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:01:52'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '13:27:28'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '17:30:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '17:53:14'), sch_checkin_time: ts(ymd, '18:00:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '20:00:00'), sch_checkin_time: ts(ymd, '20:00:00') },
+      ],
+      rawWorkH: 5,
+      stdWorkH: 10,
+    })
+    expect(noOt.reconciled).toBe(true)
+    expect(noOt.rawWorkH).toBe(8)
+    expect(noOt.workdayOtH).toBe(0)
+    expect(formatOfficeExceptions(noOt.exceptionInfos).status).toBe('正常')
+
+    // Group 28: worked until 20:06 -> 8h regular + 2h overtime cap
+    const withOt = reconcileOfficeLegacySixPunchRule({
+      ymd,
+      empGroupId: 28,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:56:56'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:29:13'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '13:25:19'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '17:45:28'), sch_checkin_time: ts(ymd, '18:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '20:06:49'), sch_checkin_time: ts(ymd, '20:00:00') },
+      ],
+      rawWorkH: 7,
+      stdWorkH: 10,
+    })
+    expect(withOt.reconciled).toBe(true)
+    expect(withOt.rawWorkH).toBe(8)
+    expect(withOt.workdayOtH).toBe(2)
+
+    // Group 30 (8-20 shift): must NOT reconcile
+    const group30 = reconcileOfficeLegacySixPunchRule({
+      ymd,
+      empGroupId: 30,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [{ exception: 4, count: 1, duration: 7200 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:50:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:01:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '13:25:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:35:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '18:00:00'), sch_checkin_time: ts(ymd, '18:00:00') },
+      ],
+      rawWorkH: 8,
+      stdWorkH: 10,
+    })
+    expect(group30.reconciled).toBe(false)
+  })
+
+  it('keeps long day-shift overtime exits (>15.5h) and night-shift supper-to-exit (>9h) in the same shift', () => {
+    // Bug 1: Day shift 06:55 -> 22:42 (15.8h) must stay in Nov 9, and Nov 10 06:07 starts a new shift
+    const dayOtShifts = clusterWorkshopShifts([
+      ts('2026-11-09', '06:55:01'),
+      ts('2026-11-09', '12:26:13'),
+      ts('2026-11-09', '17:30:20'),
+      ts('2026-11-09', '17:46:21'),
+      ts('2026-11-09', '22:42:32'),
+      ts('2026-11-10', '06:07:29'),
+      ts('2026-11-10', '17:30:39'),
+    ], '2026-11-01')
+    expect(dayOtShifts).toHaveLength(2)
+    expect(dayOtShifts[0]).toHaveLength(5)
+    expect(dayOtShifts[1]).toHaveLength(2)
+
+    // Bug 2: Night shift 19:41 -> 23:27 supper -> next 08:32 exit (9.08h gap) must stay in one shift
+    const nightSupperShifts = clusterWorkshopShifts([
+      ts('2026-11-09', '19:41:50'),
+      ts('2026-11-09', '23:27:07'),
+      ts('2026-11-10', '08:32:14'),
+      ts('2026-11-10', '19:43:55'),
+      ts('2026-11-11', '08:30:34'),
+    ], '2026-11-01')
+    expect(nightSupperShifts).toHaveLength(2)
+    expect(nightSupperShifts[0]).toHaveLength(3)
+    const nightAnalyzed = analyzeWorkshopShift(33, nightSupperShifts[0])
+    expect(nightAnalyzed.nightAllowance).toBe(1)
   })
 
   it('builds the 27-column finance Excel workbook with merged title and pure numeric totals', () => {

@@ -740,7 +740,7 @@ const scopeItems = [
   { label: '全厂（255人）', value: 'all' },
   { label: '车间工时制（32+33）', value: 'workshop' },
   { label: '办公室/固定班（22-30）', value: 'office' },
-  { label: '保安排班（31）', value: 'guard' },
+  { label: '保安（31）', value: 'guard' },
 ]
 
 const financeGroupFilterItems = [

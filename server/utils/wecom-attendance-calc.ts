@@ -151,6 +151,11 @@ export type WecomAttendanceReport = {
 
 const WORKSHOP_GROUP_IDS = new Set([32, 33])
 const GUARD_GROUP_IDS = new Set([31])
+const KITCHEN_GROUP_ID = 26 // 厨房不加班（七天制）：08:00-18:00，每日标准工时 10h
+const CANTEEN_SUPPER_GROUP_ID = 27 // 食堂夜宵不加班（七天制）：08:00-18:00 + 22:00-23:30，每日标准工时 11.5h
+const LEGACY_SIX_PUNCH_EXEMPT_GROUP_IDS = new Set([22, 23, 28, 29]) // 11-17 切新组前受旧 6 卡(18:00/20:00)误伤的组
+const MONTHLY_OT_CAP2_GROUP_ID = 28 // 月薪加班（六天制·上限2h）
+const GENERAL_OFFICE_2PUNCH_GROUP_ID = 29 // 总经办不加班（早晚2卡·六天制）
 const DEFAULT_FALLBACK_GROUP_ID = 18
 const REQUEST_TIMEOUT_MS = 25_000
 const BATCH_USERS = 100
@@ -197,6 +202,8 @@ export function defaultFinanceGroupForWecomGroup(groupid: number): FinanceGroupO
 
 export function resolveDayDivisor(financeGroup: string, groupid: number): number {
   if (financeGroup === '保安' || GUARD_GROUP_IDS.has(groupid) || groupid === 30) return 12
+  if (groupid === KITCHEN_GROUP_ID) return 10
+  if (groupid === CANTEEN_SUPPER_GROUP_ID) return 11.5
   if (financeGroup === '月薪11小时') return 11
   if (financeGroup === '月薪9.5小时') return 9.5
   return 8
@@ -401,12 +408,25 @@ export function clusterWorkshopShifts(timestamps: number[], startDate: string): 
       cur = [ts]
       continue
     }
+    const firstParts = unixToUtc8Parts(cur[0]!)
+    const isDayShift = firstParts.hour < 12
+    const isNightShift = firstParts.hour >= 17
     const gapH = (ts - cur[cur.length - 1]!) / 3600
     const spanH = (ts - cur[0]!) / 3600
-    if (spanH > 15.5) {
+
+    // Bug 1: 白班连续加班超 15.5h（如 06:55~22:42、07:21~23:53 或 ~次日 03:36），不把下班卡错切成夜班首卡
+    const isDayOvertimeExit =
+      isDayShift && (
+        (gapH <= 7.0 && spanH <= 21.0)
+        || (parts.hour < 5 && gapH <= 10.0 && spanH <= 21.5)
+      )
+    // Bug 2: 夜班夜宵卡（如 23:27）到次日早下班（08:32）间隔略超 9h，夜班放宽至 10.5h
+    const maxMultiGapH = isNightShift ? 10.5 : 9.0
+
+    if (spanH > 15.5 && !isDayOvertimeExit) {
       shifts.push(cur)
       cur = [ts]
-    } else if (cur.length >= 2 && gapH > 9.0) {
+    } else if (cur.length >= 2 && gapH > maxMultiGapH && !isDayOvertimeExit) {
       shifts.push(cur)
       cur = [ts]
     } else if (cur.length === 1 && gapH > 14.5) {
@@ -418,6 +438,155 @@ export function clusterWorkshopShifts(timestamps: number[], startDate: string): 
   }
   if (cur.length) shifts.push(cur)
   return shifts
+}
+
+/**
+ * 保安自由上下班（groupid=31）班次切分：
+ * - 白班约 07:30~19:30（12h），夜班约 19:30~次日 07:30（12h）
+ * - 转班（白转夜）：上午 07:30~13:30（6h） + 休息约 6h + 当晚 19:30~次日 07:30（12h）
+ *   因此使用 gapH > 4.5h 切分新班次，确保白转夜自动拆成 0.5 天 + 1.0 天 = 1.5 天。
+ * - 首日凌晨（00:00~09:00）首卡归属：若后续紧跟当天 18:30~21:30 打卡且次日凌晨仍有卡（夜班节奏），
+ *   则首日凌晨卡属于上月最后一天夜班的下班卡，予以过滤；否则保留为首日白班上班卡。
+ */
+export function clusterGuardShifts(timestamps: number[], startDate: string): number[][] {
+  const pts = dedupePunches(timestamps, 180)
+  if (!pts.length) return []
+
+  let startIdx = 0
+  const p0Parts = unixToUtc8Parts(pts[0]!)
+  if (p0Parts.date === startDate && p0Parts.hour < 9) {
+    if (pts.length === 1) {
+      startIdx = 1
+    } else {
+      const p1 = pts[1]!
+      const p1Parts = unixToUtc8Parts(p1)
+      const gap01H = (p1 - pts[0]!) / 3600
+      const p2 = pts[2]
+      const gap12H = p2 ? (p2 - p1) / 3600 : Infinity
+      const p0Min = p0Parts.hour * 60 + p0Parts.minute
+      const p1Min = p1Parts.hour * 60 + p1Parts.minute
+      // 首日 07:28 后或 06:00 前打卡（夜班下班），且紧跟当晚 18:30~19:25 提前接夜班打卡、次日早上有对应下班卡，说明 p0 是上月夜班下班卡
+      const isPrevMonthNightExit =
+        (p0Min >= 7 * 60 + 28 || p0Min < 6 * 60)
+        && p1Parts.date === startDate
+        && p1Min >= 18 * 60 + 30
+        && p1Min <= 19 * 60 + 25
+        && gap01H >= 9
+        && gap12H >= 8
+        && gap12H <= 14.5
+      if (isPrevMonthNightExit) {
+        startIdx = 1
+      }
+    }
+  }
+
+  const shifts: number[][] = []
+  let cur: number[] = []
+  for (let i = startIdx; i < pts.length; i++) {
+    const ts = pts[i]!
+    if (!cur.length) {
+      cur = [ts]
+      continue
+    }
+    const gapH = (ts - cur[cur.length - 1]!) / 3600
+    const spanH = (ts - cur[0]!) / 3600
+    if (spanH > 15.5) {
+      shifts.push(cur)
+      cur = [ts]
+    } else if (cur.length >= 2 && gapH > 4.5) {
+      shifts.push(cur)
+      cur = [ts]
+    } else if (cur.length === 1 && gapH > 14.5) {
+      shifts.push(cur)
+      cur = [ts]
+    } else {
+      cur.push(ts)
+    }
+  }
+  if (cur.length) shifts.push(cur)
+  return shifts
+}
+
+/**
+ * 保安单班次工时分析（不计加班、不发夜补，12h = 1 天，6h 半班/转班 = 0.5 天）：
+ * - 仅 1 次打卡：漏卡(仅1次)，0h
+ * - 跨度 < 0.5h：时长过短(<0.5h)，0h
+ * - 跨度 >= 9.5h：计满 12h（1.0 天）
+ * - 跨度 5.5h ~ 6.8h：计 6h（0.5 天，转班半班）
+ * - 其余按 0.5h 向下取整
+ */
+export function analyzeGuardShift(pts: number[]): {
+  date: string
+  shiftType: '保安白班' | '保安转班' | '保安夜班'
+  punchCount: number
+  punchesText: string
+  allPunches: DailyPunchDetail[]
+  rawHours: number
+  regularHours: number
+  status: string
+} {
+  const firstTs = pts[0]!
+  const lastTs = pts[pts.length - 1]!
+  const firstParts = unixToUtc8Parts(firstTs)
+  const date = firstParts.date
+  const shiftType: '保安白班' | '保安转班' | '保安夜班' =
+    firstParts.hour < 12 ? '保安白班' : firstParts.hour < 17 ? '保安转班' : '保安夜班'
+
+  const allPunches: DailyPunchDetail[] = pts.map((ts, idx) => {
+    const p = unixToUtc8Parts(ts)
+    const time = p.date === date ? p.hms : `次${p.hms}`
+    const checkinType = idx === 0 ? '上班打卡' : idx === pts.length - 1 ? '下班打卡' : '中途打卡'
+    return { time, schTime: '', checkinType, status: 'normal', label: '正常', note: '' }
+  })
+  const punchesText = allPunches.map((p) => p.time).join(' / ')
+
+  if (pts.length === 1) {
+    return {
+      date,
+      shiftType,
+      punchCount: 1,
+      punchesText,
+      allPunches,
+      rawHours: 0,
+      regularHours: 0,
+      status: '漏卡(仅1次)',
+    }
+  }
+
+  const spanH = (lastTs - firstTs) / 3600
+  const rawHours = round2(spanH)
+  if (spanH < 0.5) {
+    return {
+      date,
+      shiftType,
+      punchCount: pts.length,
+      punchesText,
+      allPunches,
+      rawHours,
+      regularHours: 0,
+      status: '时长过短(<0.5h)',
+    }
+  }
+
+  let regularHours = 0
+  if (spanH >= 9.5) {
+    regularHours = 12
+  } else if (spanH >= 5.5 && spanH <= 6.8) {
+    regularHours = 6
+  } else {
+    regularHours = floorHalfHour(spanH)
+  }
+
+  return {
+    date,
+    shiftType,
+    punchCount: pts.length,
+    punchesText,
+    allPunches,
+    rawHours,
+    regularHours,
+    status: '正常',
+  }
 }
 
 function makeUtc8Ts(ymd: string, hour: number, minute: number, second = 0, addDays = 0): number {
@@ -881,6 +1050,281 @@ export function reconcileOfficeNoonEarlyPunch(params: {
   }
 }
 
+/**
+ * 厨房不加班（七天制，groupid=26，08:00-18:00 标准 10h）与食堂夜宵不加班（七天制，groupid=27，
+ * 08:00-18:00 + 22:00-23:30 标准 11.5h）在 2026-11-17 才切入新考勤组；切组前的企微历史 daydata
+ * 仍保留旧考勤组（如 groupid=18 通用 6 卡或周六 3h / 周日休息日）的规则，导致正常早晚卡被判缺卡/旷工/伪迟到。
+ * 当检测到 `historicalRuleGroupId !== empGroupId` 时，按新班次标准结合当天实际有效打卡重算。
+ */
+export function reconcileKitchenCanteenLegacyRule(params: {
+  ymd: string
+  empGroupId: number
+  historicalRuleGroupId: number
+  dayType: number
+  exceptionInfos: any[]
+  rawPunches: OfficeRawPunchItem[]
+  rawWorkH: number
+  stdWorkH: number
+}): {
+  reconciled: boolean
+  dayType: number
+  exceptionInfos: any[]
+  rawWorkH: number
+  stdWorkH: number
+  punchesText: string | null
+} {
+  const { ymd, empGroupId, historicalRuleGroupId, dayType, exceptionInfos, rawPunches, rawWorkH, stdWorkH } = params
+  const isKitchen = empGroupId === KITCHEN_GROUP_ID
+  const isCanteenSupper = empGroupId === CANTEEN_SUPPER_GROUP_ID
+  if ((!isKitchen && !isCanteenSupper) || !historicalRuleGroupId || historicalRuleGroupId === empGroupId) {
+    return { reconciled: false, dayType, exceptionInfos, rawWorkH, stdWorkH, punchesText: null }
+  }
+
+  const targetStdH = isKitchen ? 10 : 11.5
+  const validPunches = (rawPunches || [])
+    .filter((p) => {
+      const exType = String(p?.exception_type || '').trim()
+      const ts = Number(p?.checkin_time || 0)
+      return ts > 0 && exType !== '未打卡' && !exType.includes('未打卡')
+    })
+    .sort((a, b) => Number(a.checkin_time) - Number(b.checkin_time))
+
+  if (validPunches.length === 0) {
+    return {
+      reconciled: true,
+      dayType: 0,
+      exceptionInfos: [{ exception: 4, count: 1, duration: Math.round(targetStdH * 3600) }],
+      rawWorkH: 0,
+      stdWorkH: targetStdH,
+      punchesText: '',
+    }
+  }
+
+  const formatPunchTs = (ts: number) => {
+    const parts = unixToUtc8Parts(ts)
+    return parts.date === ymd ? parts.hms : `次${parts.hms}`
+  }
+  const punchesText = validPunches.map((p) => formatPunchTs(Number(p.checkin_time))).join(' / ')
+
+  if (validPunches.length === 1) {
+    return {
+      reconciled: true,
+      dayType: 0,
+      exceptionInfos: [{ exception: 3, count: 1, duration: 0 }],
+      rawWorkH: 0,
+      stdWorkH: targetStdH,
+      punchesText,
+    }
+  }
+
+  const firstTs = Number(validPunches[0]!.checkin_time)
+  const lastTs = Number(validPunches[validPunches.length - 1]!.checkin_time)
+  const ts0800 = makeUtc8Ts(ymd, 8, 0, 0)
+  const ts1800 = makeUtc8Ts(ymd, 18, 0, 0)
+
+  const lateSec = Math.max(0, firstTs - ts0800)
+  const nextExceptions: any[] = []
+  if (lateSec > 0) {
+    nextExceptions.push({ exception: 1, count: 1, duration: lateSec })
+  }
+
+  let calcWorkH = 0
+  if (isKitchen) {
+    const earlySec = Math.max(0, ts1800 - lastTs)
+    if (earlySec > 0) {
+      nextExceptions.push({ exception: 2, count: 1, duration: earlySec })
+    }
+    const effStart = Math.max(firstTs, ts0800)
+    const effEnd = Math.min(lastTs, ts1800)
+    calcWorkH = round2(Math.max(0, Math.min(10, (effEnd - effStart) / 3600)))
+  } else {
+    const ts2200 = makeUtc8Ts(ymd, 22, 0, 0)
+    const ts2330 = makeUtc8Ts(ymd, 23, 30, 0)
+    const effDayStart = Math.max(firstTs, ts0800)
+    const effDayEnd = Math.min(lastTs, ts1800)
+    const dayH = Math.max(0, Math.min(10, (effDayEnd - effDayStart) / 3600))
+    let supperH = 0
+    if (lastTs >= ts2330) {
+      supperH = 1.5
+    } else if (lastTs > ts2200) {
+      supperH = Math.min(1.5, (lastTs - ts2200) / 3600)
+    }
+    if (lastTs < ts1800) {
+      nextExceptions.push({ exception: 2, count: 1, duration: ts1800 - lastTs })
+    }
+    calcWorkH = round2(Math.min(11.5, dayH + supperH))
+  }
+
+  return {
+    reconciled: true,
+    dayType: 0,
+    exceptionInfos: nextExceptions,
+    rawWorkH: calcWorkH,
+    stdWorkH: targetStdH,
+    punchesText,
+  }
+}
+
+/**
+ * 11-17 切新组前（historicalRuleGroupId === 18 通用 6 卡），不要求强制上到 20:00 的办公室组
+ * （22 办公室不加班、23 外贸不加班、28 月薪加班上限2h、29 总经办早晚2卡）员工正常 08:00-17:30 下班时，
+ * 因未打 18:00/20:00 被旧规则判“旷工2h”或“17:30下班缺卡”（且 28 组真实晚间加班被吞）。
+ * 仅对这些组在旧 18 组且存在 18:00/20:00 槽位的工作日按新组 4 卡/2 卡规则重算，绝不影响 30（8-20 班次）等组。
+ */
+export function reconcileOfficeLegacySixPunchRule(params: {
+  ymd: string
+  empGroupId: number
+  historicalRuleGroupId: number
+  dayType: number
+  exceptionInfos: any[]
+  rawPunches: OfficeRawPunchItem[]
+  rawWorkH: number
+  stdWorkH: number
+}): {
+  reconciled: boolean
+  exceptionInfos: any[]
+  rawWorkH: number
+  stdWorkH: number
+  workdayOtH: number | null
+  punchesText: string | null
+} {
+  const { ymd, empGroupId, historicalRuleGroupId, dayType, exceptionInfos, rawPunches, rawWorkH, stdWorkH } = params
+  if (
+    dayType !== 0
+    || historicalRuleGroupId !== DEFAULT_FALLBACK_GROUP_ID
+    || !LEGACY_SIX_PUNCH_EXEMPT_GROUP_IDS.has(empGroupId)
+    || !Array.isArray(rawPunches)
+    || !rawPunches.length
+  ) {
+    return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+  }
+
+  const hasLegacyEveningSlot = rawPunches.some((p) => {
+    const sch = Number(p?.sch_checkin_time || 0)
+    if (!sch) return false
+    const hms = unixToUtc8Parts(sch).hms
+    return hms === '18:00:00' || hms === '20:00:00'
+  })
+  if (!hasLegacyEveningSlot) {
+    return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+  }
+
+  const validPunches = rawPunches
+    .filter((p) => {
+      const exType = String(p?.exception_type || '').trim()
+      const ts = Number(p?.checkin_time || 0)
+      return ts > 0 && exType !== '未打卡' && !exType.includes('未打卡')
+    })
+    .sort((a, b) => Number(a.checkin_time) - Number(b.checkin_time))
+
+  if (validPunches.length < 2) {
+    return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+  }
+
+  const ts0800 = makeUtc8Ts(ymd, 8, 0, 0)
+  const ts1130 = makeUtc8Ts(ymd, 11, 30, 0)
+  const ts1200 = makeUtc8Ts(ymd, 12, 0, 0)
+  const ts1215 = makeUtc8Ts(ymd, 12, 15, 0)
+  const ts1245 = makeUtc8Ts(ymd, 12, 45, 0)
+  const ts1300 = makeUtc8Ts(ymd, 13, 0, 0)
+  const ts1330 = makeUtc8Ts(ymd, 13, 30, 0)
+  const ts1530 = makeUtc8Ts(ymd, 15, 30, 0)
+  const ts1700 = makeUtc8Ts(ymd, 17, 0, 0)
+  const ts1730 = makeUtc8Ts(ymd, 17, 30, 0)
+  const ts1800 = makeUtc8Ts(ymd, 18, 0, 0)
+  const ts1830 = makeUtc8Ts(ymd, 18, 30, 0)
+
+  const times = validPunches.map((p) => Number(p.checkin_time))
+  const firstTs = times[0]!
+  const lastTs = times[times.length - 1]!
+  const punchesText = times
+    .map((ts) => {
+      const parts = unixToUtc8Parts(ts)
+      return parts.date === ymd ? parts.hms : `次${parts.hms}`
+    })
+    .join(' / ')
+
+  // 总经办早晚 2 卡（groupid=29）
+  if (empGroupId === GENERAL_OFFICE_2PUNCH_GROUP_ID) {
+    if (firstTs > ts1130 || lastTs < ts1700) {
+      return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+    }
+    const nextEx: any[] = []
+    const lateSec = Math.max(0, firstTs - ts0800)
+    const earlySec = Math.max(0, ts1730 - lastTs)
+    if (lateSec > 0) nextEx.push({ exception: 1, count: 1, duration: lateSec })
+    if (earlySec > 0) nextEx.push({ exception: 2, count: 1, duration: earlySec })
+    const regH = round2(Math.max(0, Math.min(8, 8 - (lateSec + earlySec) / 3600)))
+    return {
+      reconciled: true,
+      exceptionInfos: nextEx,
+      rawWorkH: regH,
+      stdWorkH: 8,
+      workdayOtH: 0,
+      punchesText,
+    }
+  }
+
+  // 标准 4 卡（22 / 23 / 28）
+  const amIn = times.find((t) => t <= ts1130)
+  const noonCandidates = times.filter((t) => t > ts1130 && t <= ts1530)
+  const pmOut = times.find((t) => t >= ts1700)
+  if (!amIn || !pmOut || !noonCandidates.length) {
+    return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+  }
+
+  let amOutTs = 0
+  let pmInTs = 0
+  if (noonCandidates.length >= 2) {
+    amOutTs = noonCandidates[0]!
+    pmInTs = noonCandidates[1]!
+  } else {
+    // 单笔午间卡落在 12:15~12:45 区间：兼容午间早打校准
+    const singleNoon = noonCandidates[0]!
+    if (singleNoon >= ts1215 && singleNoon <= ts1245) {
+      amOutTs = ts1200
+      pmInTs = ts1330
+    } else if (singleNoon <= ts1300) {
+      return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+    } else {
+      return { reconciled: false, exceptionInfos, rawWorkH, stdWorkH, workdayOtH: null, punchesText: null }
+    }
+  }
+
+  const nextEx: any[] = []
+  const lateAmSec = Math.max(0, amIn - ts0800)
+  const latePmSec = Math.max(0, pmInTs - ts1330)
+  const lateCnt = (lateAmSec > 0 ? 1 : 0) + (latePmSec > 0 ? 1 : 0)
+  if (lateCnt > 0) {
+    nextEx.push({ exception: 1, count: lateCnt, duration: lateAmSec + latePmSec })
+  }
+
+  const earlyAmSec = Math.max(0, ts1200 - amOutTs)
+  const earlyPmSec = Math.max(0, ts1730 - pmOut)
+  const earlyCnt = (earlyAmSec > 0 ? 1 : 0) + (earlyPmSec > 0 ? 1 : 0)
+  if (earlyCnt > 0) {
+    nextEx.push({ exception: 2, count: earlyCnt, duration: earlyAmSec + earlyPmSec })
+  }
+
+  const amH = Math.max(0, Math.min(4, (Math.min(amOutTs, ts1200) - Math.max(amIn, ts0800)) / 3600))
+  const pmH = Math.max(0, Math.min(4, (Math.min(pmOut, ts1730) - Math.max(pmInTs, ts1330)) / 3600))
+  const regH = round2(Math.min(8, amH + pmH))
+
+  let workdayOtH = 0
+  if (empGroupId === MONTHLY_OT_CAP2_GROUP_ID && lastTs >= ts1830) {
+    workdayOtH = Math.min(2, floorHalfHour((lastTs - ts1800) / 3600))
+  }
+
+  return {
+    reconciled: true,
+    exceptionInfos: nextEx,
+    rawWorkH: regH,
+    stdWorkH: 8,
+    workdayOtH,
+    punchesText,
+  }
+}
+
 function simplifyCheckinTypeForMissing(checkinType: string): string {
   const t = checkinType.trim()
   if (!t) return ''
@@ -898,6 +1342,7 @@ export function buildOfficeDayPunchDetails(params: {
   ymd: string
   rawPunches: OfficeRawPunchItem[]
   noonReconciled?: boolean
+  legacyReconciled?: boolean
   fallbackEarliest?: string
   fallbackLatest?: string
 }): {
@@ -905,7 +1350,14 @@ export function buildOfficeDayPunchDetails(params: {
   missingSlotsText: string
   punchesText: string
 } {
-  const { ymd, rawPunches, noonReconciled = false, fallbackEarliest = '', fallbackLatest = '' } = params
+  const {
+    ymd,
+    rawPunches,
+    noonReconciled = false,
+    legacyReconciled = false,
+    fallbackEarliest = '',
+    fallbackLatest = '',
+  } = params
   const fallbackText = fallbackEarliest && fallbackLatest && fallbackEarliest !== fallbackLatest
     ? `${fallbackEarliest} ~ ${fallbackLatest}`
     : fallbackEarliest || ''
@@ -960,6 +1412,10 @@ export function buildOfficeDayPunchDetails(params: {
       continue
     }
 
+    if (isMissingRaw && legacyReconciled) {
+      continue
+    }
+
     if (isMissingRaw) {
       const shortType = simplifyCheckinTypeForMissing(checkinType)
       const missText = schTime
@@ -985,7 +1441,7 @@ export function buildOfficeDayPunchDetails(params: {
 
     let status: DailyPunchDetail['status'] = 'normal'
     let label = '正常'
-    if (exType) {
+    if (exType && !legacyReconciled) {
       if (exType.includes('时间异常')) {
         if (checkinType.includes('上班') && schTs > 0 && actualTs > schTs) {
           status = 'late'
@@ -1155,8 +1611,12 @@ export async function calculateWecomAttendanceReport(
 
   const chunks = splitDateChunks(startDate, endDate, 30)
   const allUids = targets.map((t) => t.userid)
-  const wsUids = targets.filter((t) => t.calcMode === '车间工时').map((t) => t.userid)
-  const officeUids = targets.filter((t) => t.calcMode === '企微规则').map((t) => t.userid)
+  const wsUids = targets
+    .filter((t) => t.calcMode === '车间工时' || t.financeGroup === '保安' || GUARD_GROUP_IDS.has(t.groupid))
+    .map((t) => t.userid)
+  const officeUids = targets
+    .filter((t) => t.calcMode === '企微规则' && t.financeGroup !== '保安' && !GUARD_GROUP_IDS.has(t.groupid))
+    .map((t) => t.userid)
 
   // 2 & 3. Fetch WeCom daydata (ALL targets) & raw punches (Workshop + Office/Guard targets) in parallel
   const daydataByUser = new Map<string, any[]>()
@@ -1521,8 +1981,156 @@ export async function calculateWecomAttendanceReport(
         bukaCount: empBukaCount,
         anomalyDays,
       })
+    } else if (isGuard) {
+      // 保安（自由上下班，不计加班，12h=1天，6h半班/转班=0.5天，白转夜18h=1.5天）
+      const rawPts = wsPunchesByUser.get(emp.userid) || []
+      const shifts = clusterGuardShifts(rawPts, startDate)
+
+      let dayShiftDays = 0
+      let nightShiftDays = 0
+      let midShiftDays = 0
+      let regSum = 0
+      let rawSum = 0
+      let absentDays = 0
+      let anomalyDays = 0
+      const coveredDates = new Set<string>()
+
+      for (const spts of shifts) {
+        const analyzed = analyzeGuardShift(spts)
+        if (analyzed.date < startDate || analyzed.date > endDate) continue
+        coveredDates.add(analyzed.date)
+        const spDay = spByDate.get(analyzed.date)
+
+        if (analyzed.shiftType === '保安白班') dayShiftDays += 1
+        else if (analyzed.shiftType === '保安夜班') nightShiftDays += 1
+        else midShiftDays += 1
+
+        regSum += analyzed.regularHours
+        rawSum += analyzed.rawHours
+        const isAnom = analyzed.status !== '正常' && !spDay
+        if (isAnom) anomalyDays += 1
+        const dayAbsent = spDay?.explicitAbsentHours ? round2(spDay.explicitAbsentHours / dayDivisor) : 0
+        if (dayAbsent > 0) absentDays = round2(absentDays + dayAbsent)
+
+        const row: DailyAttendanceRow = {
+          userid: emp.userid,
+          employeeCode: emp.employeeCode,
+          name: emp.name,
+          dept: emp.dept,
+          groupid: emp.groupid,
+          groupName: emp.groupName,
+          financeGroup: emp.financeGroup,
+          calcMode: emp.calcMode,
+          date: analyzed.date,
+          shiftType: analyzed.shiftType,
+          punchCount: analyzed.punchCount,
+          punchesText: analyzed.punchesText,
+          missingSlotsText: analyzed.status.includes('漏卡') ? '漏打下班/上班卡' : '',
+          allPunches: analyzed.allPunches,
+          rawHours: analyzed.rawHours,
+          regularHours: analyzed.regularHours,
+          weekdayOvertimeHours: 0,
+          weekendOvertimeHours: 0,
+          holidayOvertimeHours: 0,
+          overtimeHours: 0,
+          lateMinutes: 0,
+          earlyMinutes: 0,
+          absentDays: dayAbsent,
+          nightAllowance: 0,
+          nightAllowanceNote: '',
+          leaveText: spDay ? spDay.texts.join('、') : '',
+          status: spDay && analyzed.status !== '正常' ? `${analyzed.status}(有审批)` : analyzed.status,
+        }
+        dailyDetails.push(row)
+        if (isAnom) anomalies.push(row)
+      }
+
+      for (const [ymd, spDay] of spByDate.entries()) {
+        if (coveredDates.has(ymd)) continue
+        if (spDay.explicitAbsentHours) {
+          absentDays = round2(absentDays + spDay.explicitAbsentHours / dayDivisor)
+        }
+        dailyDetails.push({
+          userid: emp.userid,
+          employeeCode: emp.employeeCode,
+          name: emp.name,
+          dept: emp.dept,
+          groupid: emp.groupid,
+          groupName: emp.groupName,
+          financeGroup: emp.financeGroup,
+          calcMode: emp.calcMode,
+          date: ymd,
+          shiftType: '请假/审批',
+          punchCount: 0,
+          punchesText: '',
+          missingSlotsText: '',
+          allPunches: [],
+          rawHours: 0,
+          regularHours: 0,
+          weekdayOvertimeHours: 0,
+          weekendOvertimeHours: 0,
+          holidayOvertimeHours: 0,
+          overtimeHours: 0,
+          lateMinutes: 0,
+          earlyMinutes: 0,
+          absentDays: spDay.explicitAbsentHours ? round2(spDay.explicitAbsentHours / dayDivisor) : 0,
+          nightAllowance: 0,
+          nightAllowanceNote: '',
+          leaveText: spDay.texts.join('、'),
+          status: '请假',
+        })
+      }
+
+      const regularDays = round2(regSum / dayDivisor)
+      const expectedDays = countExpectedWorkdays(startDate, endDate, 'seven_day')
+      employees.push({
+        userid: emp.userid,
+        employeeCode: emp.employeeCode,
+        name: emp.name,
+        dept: emp.dept,
+        groupid: emp.groupid,
+        groupName: emp.groupName,
+        financeGroup: emp.financeGroup,
+        profileRemark: emp.profileRemark,
+        calcMode: emp.calcMode,
+        shouldAttendDays: expectedDays,
+        regularDays,
+        weekendOvertimeDays: 0,
+        totalAttendDays: regularDays,
+        attDays: regularDays,
+        dayShiftDays,
+        nightShiftDays,
+        midShiftDays,
+        regularHours: round2(regSum),
+        weekdayOvertimeHours: 0,
+        weekendOvertimeHours: 0,
+        holidayOvertimeHours: 0,
+        overtimeHours: 0,
+        rawStayHours: round2(rawSum),
+        nightAllowanceCount: 0,
+        nightAllowanceMissCount: 0,
+        lateCount: 0,
+        lateMinutes: 0,
+        late1to10Count: 0,
+        lateOver10Count: 0,
+        earlyCount: 0,
+        earlyMinutes: 0,
+        early1to10Count: 0,
+        earlyOver10Count: 0,
+        personalLeaveHours: round2(empPersonalLeaveHours),
+        sickLeaveHours: round2(empSickLeaveHours),
+        unpaidLeaveSummary,
+        unpaidLeaveHours: round2(empUnpaidLeaveHours),
+        paidLeaveSummary,
+        paidLeaveHours: round2(empPaidLeaveHours),
+        leaveSummary,
+        leaveHours: empLeaveHours,
+        absentDays: round2(absentDays),
+        bukaCount: empBukaCount,
+        anomalyDays,
+      })
     } else {
-      // 办公室固定班 / 自由班 / 保安排班
+      // 办公室固定班 / 自由班 / 厨房食堂
       let shouldAttendDays = 0
       let dayAttendCount = 0
       let regSum = 0
@@ -1548,21 +2156,66 @@ export async function calculateWecomAttendanceReport(
         const ymd = unixToUtc8Parts(dTs).date
         if (ymd < startDate || ymd > endDate) continue
 
-        const dayType = Number(d?.base_info?.day_type ?? 0) // 0=工作日, 1=休息日
+        const rawDayType = Number(d?.base_info?.day_type ?? 0) // 0=工作日, 1=休息日
+        const historicalRuleGroupId = Number(d?.base_info?.rule_info?.groupid || 0)
         const sumInfo = d?.summary_info || {}
         const checkinCount = Number(sumInfo.checkin_count || 0)
         const origRawWorkH = round2(Number(sumInfo.regular_work_sec || 0) / 3600)
-        const stdWorkH = round2(Number(sumInfo.standard_work_sec || 0) / 3600)
+        const origStdWorkH = round2(Number(sumInfo.standard_work_sec || 0) / 3600)
+        const dayRawPunches = officeRawByUserDate.get(`${emp.userid}|${ymd}`) || []
 
-        const noonFix = !isGuard && dayType === 0
+        const legacyFix = reconcileKitchenCanteenLegacyRule({
+          ymd,
+          empGroupId: emp.groupid,
+          historicalRuleGroupId,
+          dayType: rawDayType,
+          exceptionInfos: d?.exception_infos || [],
+          rawPunches: dayRawPunches,
+          rawWorkH: origRawWorkH,
+          stdWorkH: origStdWorkH,
+        })
+
+        const officeLegacyFix = !legacyFix.reconciled
+          ? reconcileOfficeLegacySixPunchRule({
+              ymd,
+              empGroupId: emp.groupid,
+              historicalRuleGroupId,
+              dayType: legacyFix.dayType,
+              exceptionInfos: legacyFix.exceptionInfos,
+              rawPunches: dayRawPunches,
+              rawWorkH: legacyFix.rawWorkH,
+              stdWorkH: legacyFix.stdWorkH,
+            })
+          : {
+              reconciled: false,
+              exceptionInfos: legacyFix.exceptionInfos,
+              rawWorkH: legacyFix.rawWorkH,
+              stdWorkH: legacyFix.stdWorkH,
+              workdayOtH: null,
+              punchesText: legacyFix.punchesText,
+            }
+
+        const isAnyLegacyReconciled = legacyFix.reconciled || officeLegacyFix.reconciled
+        const dayType = legacyFix.dayType
+        const stdWorkH = officeLegacyFix.reconciled ? officeLegacyFix.stdWorkH : legacyFix.stdWorkH
+        const preNoonExceptions = officeLegacyFix.reconciled ? officeLegacyFix.exceptionInfos : legacyFix.exceptionInfos
+        const preNoonRawWorkH = officeLegacyFix.reconciled ? officeLegacyFix.rawWorkH : legacyFix.rawWorkH
+        const preNoonPunchesText = officeLegacyFix.reconciled ? officeLegacyFix.punchesText : legacyFix.punchesText
+
+        const noonFix = !isAnyLegacyReconciled && !isGuard && dayType === 0
           ? reconcileOfficeNoonEarlyPunch({
               ymd,
-              exceptionInfos: d?.exception_infos || [],
-              rawPunches: officeRawByUserDate.get(`${emp.userid}|${ymd}`) || [],
-              rawWorkH: origRawWorkH,
+              exceptionInfos: preNoonExceptions,
+              rawPunches: dayRawPunches,
+              rawWorkH: preNoonRawWorkH,
               stdWorkH,
             })
-          : { reconciled: false, exceptionInfos: d?.exception_infos || [], rawWorkH: origRawWorkH, punchesText: null }
+          : {
+              reconciled: false,
+              exceptionInfos: preNoonExceptions,
+              rawWorkH: preNoonRawWorkH,
+              punchesText: preNoonPunchesText,
+            }
         const rawWorkH = noonFix.rawWorkH
 
         const otInfo = d?.ot_info || {}
@@ -1592,7 +2245,9 @@ export async function calculateWecomAttendanceReport(
           else if (checkinCount > 0 && rawWorkH > 0) weekendOtH = floorHalfHour(rawWorkH)
         } else {
           regH = stdWorkH > 0 ? round2(Math.min(rawWorkH, stdWorkH)) : rawWorkH
-          if (hasExplicitSplit) {
+          if (officeLegacyFix.reconciled && officeLegacyFix.workdayOtH !== null) {
+            workdayOtH = officeLegacyFix.workdayOtH
+          } else if (hasExplicitSplit) {
             workdayOtH = round2(otWorkSec / 3600)
             weekendOtH = round2(otRestSec / 3600)
             holidayOtH = round2(otHolSec / 3600)
@@ -1638,11 +2293,11 @@ export async function calculateWecomAttendanceReport(
 
         const earliest = formatSecHms(Number(sumInfo.earliest_time || 0))
         const latest = formatSecHms(Number(sumInfo.lastest_time || 0))
-        const dayRawPunches = officeRawByUserDate.get(`${emp.userid}|${ymd}`) || []
         const punchDetails = buildOfficeDayPunchDetails({
           ymd,
           rawPunches: dayRawPunches,
           noonReconciled: noonFix.reconciled,
+          legacyReconciled: isAnyLegacyReconciled,
           fallbackEarliest: earliest,
           fallbackLatest: latest,
         })
