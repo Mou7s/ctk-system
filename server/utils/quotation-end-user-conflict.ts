@@ -66,8 +66,9 @@ const LEVEL_WEIGHT: Record<EndUserConflictLevel, number> = {
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: '草稿',
-  PENDING_INITIAL: '待初审',
-  PENDING_SECOND: '待二审',
+  PENDING_PRE_REVIEW: '待初审',
+  PENDING_INITIAL: '待二审',
+  PENDING_SECOND: '待三审',
   PENDING_FINAL: '待终审',
   RETURNED: '已退回',
   APPROVED: '已通过',

@@ -12,12 +12,20 @@ describe('quotation price reminders', () => {
   beforeEach(() => { state.check.mockReset(); vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
-  it('shows a scoped reminder when the entered price is lower', async () => {
+  it('shows a collapsed summary by default and reveals details when expanded', async () => {
     state.check.mockResolvedValue({ code: 200, data: [warning] })
     const wrapper = mount(Notice, { props: { businessType: 'DOMESTIC', customerName: '客户A', lines: [{ ctkMpn: 'ABC', unit: 'PCS', originalPriceRmb: .06 }] } })
     await vi.advanceTimersByTimeAsync(500); await flushPromises()
+    expect(wrapper.text()).toContain('低价提醒')
+    expect(wrapper.text()).toContain('1 行')
+    expect(wrapper.text()).toContain('查看明细')
+    expect(wrapper.find('ul').exists()).toBe(false)
+    await wrapper.find('button').trigger('click')
+    expect(wrapper.find('ul').exists()).toBe(true)
+    expect(wrapper.text()).toContain('收起明细')
     expect(wrapper.text()).toContain('历史客户')
     expect(wrapper.text()).toContain('降低 25%')
+    expect(wrapper.text()).toContain('H1')
     expect(state.check).toHaveBeenCalledWith(expect.objectContaining({ customerName: '客户A', lines: expect.any(Array) }), 'DOMESTIC')
     wrapper.unmount()
   })

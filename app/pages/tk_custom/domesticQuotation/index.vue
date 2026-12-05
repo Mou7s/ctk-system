@@ -455,7 +455,7 @@
 
     <UModal v-model:open="uploadOpen" :title="entryModalTitle" :ui="entryModalUi">
       <template #body>
-        <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-muted/20 p-2.5 sm:overflow-hidden sm:p-3">
+        <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-muted/20 p-2.5 sm:p-3">
           <div class="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-default bg-elevated px-3 py-1.5 shadow-xs">
             <div class="flex items-center gap-0.5 rounded-lg border border-default/40 bg-muted/70 p-0.5">
               <UButton
@@ -534,7 +534,7 @@
               </UFormField>
             </div>
             <TkQuotationLowPriceNotice business-type="DOMESTIC" :customer-name="formData.customerName" :lines="formData.lines" :id="editingId || 0" />
-            <div class="min-h-[20rem] shrink-0 sm:min-h-0 sm:flex-1">
+            <div class="min-h-[20rem] shrink-0 sm:min-h-[18rem] sm:flex-1">
               <TkDomesticQuotationGrid
                 ref="domesticGridRef"
                 v-model="formData.lines"
@@ -720,7 +720,7 @@
               <span>报价明细（{{ detailLines.length }} 行）</span>
               <span class="font-normal text-muted">单价单位：含税 元/PCS</span>
             </div>
-            <TkQuotationLowPriceNotice v-if="detail.status !== 'APPROVED'" business-type="DOMESTIC" :lines="detailLines" :id="detail.id" />
+            <TkQuotationLowPriceNotice v-if="detail.status !== 'APPROVED'" class="mx-3 mt-2" business-type="DOMESTIC" :lines="detailLines" :id="detail.id" />
             <TkDomesticQuotationLineCards class="sm:hidden" :lines="detailLines" :review-stage="reviewStage" :format-price="formatPrice" @review-price="updatePhoneReviewPrice" />
             <div class="hidden overflow-x-auto sm:block">
               <table class="w-full min-w-[760px] table-fixed text-sm">

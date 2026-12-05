@@ -180,14 +180,15 @@ describe('Nitro quotation write validation responses', () => {
   })
 
   it.each([
-    ['FOREIGN', 'initial', 'PENDING_SECOND', 'PENDING_INITIAL', 'APPROVE_INITIAL'],
-    ['FOREIGN', 'second', 'PENDING_FINAL', 'PENDING_SECOND', 'APPROVE_SECOND'],
-    ['FOREIGN', 'final', 'APPROVED', 'PENDING_FINAL', 'APPROVE_FINAL'],
-    ['DOMESTIC', 'initial', 'PENDING_SECOND', 'PENDING_INITIAL', 'APPROVE_INITIAL'],
-    ['DOMESTIC', 'second', 'PENDING_FINAL', 'PENDING_SECOND', 'APPROVE_SECOND'],
-    ['DOMESTIC', 'final', 'APPROVED', 'PENDING_FINAL', 'APPROVE_FINAL'],
-    ['DOMESTIC', 'initial', 'PENDING_FINAL', 'PENDING_INITIAL', 'APPROVE_INITIAL_TO_FINAL'],
-  ])('undo restores prices and records audit for %s %s', async (business, stage, status, previousStatus, action) => {
+    ['FOREIGN', 'pre', 'PENDING_INITIAL', 'PENDING_PRE_REVIEW', 'APPROVE_PRE_REVIEW', 'UNDO_PRE_REVIEW'],
+    ['FOREIGN', 'initial', 'PENDING_SECOND', 'PENDING_INITIAL', 'APPROVE_INITIAL', 'UNDO_INITIAL'],
+    ['FOREIGN', 'second', 'PENDING_FINAL', 'PENDING_SECOND', 'APPROVE_SECOND', 'UNDO_SECOND'],
+    ['FOREIGN', 'final', 'APPROVED', 'PENDING_FINAL', 'APPROVE_FINAL', 'UNDO_FINAL'],
+    ['DOMESTIC', 'initial', 'PENDING_SECOND', 'PENDING_INITIAL', 'APPROVE_INITIAL', 'UNDO_INITIAL'],
+    ['DOMESTIC', 'second', 'PENDING_FINAL', 'PENDING_SECOND', 'APPROVE_SECOND', 'UNDO_SECOND'],
+    ['DOMESTIC', 'final', 'APPROVED', 'PENDING_FINAL', 'APPROVE_FINAL', 'UNDO_FINAL'],
+    ['DOMESTIC', 'initial', 'PENDING_FINAL', 'PENDING_INITIAL', 'APPROVE_INITIAL_TO_FINAL', 'UNDO_INITIAL'],
+  ])('undo restores prices and records audit for %s %s', async (business, stage, status, previousStatus, action, expectedUndoAction) => {
     state.body = { id: 10, stage, action: 'undo' }
     const header = { id: 10, status, [`${stage}_reviewer_id`]: 1 }
     const previous = { header: { status: previousStatus }, lines: [{ id: 20, initialPriceRmb: 10, initialPriceUsd: 2, finalPriceRmb: 12, finalPriceUsd: 3 }] }
@@ -200,7 +201,14 @@ describe('Nitro quotation write validation responses', () => {
     expect(response).toMatchObject({ code: 200, data: { status: previousStatus } })
     const updates = state.connection.execute.mock.calls
     expect(updates.find(([sql]) => sql.sql.includes('UPDATE tk_quotation_line'))[1]).toEqual([10, 2, 12, 3, 20, 10])
-    expect(updates.find(([sql]) => sql.sql.includes('INSERT INTO tk_quotation_revision'))[1][2]).toBe(`UNDO_${stage.toUpperCase()}`)
+    expect(updates.find(([sql]) => sql.sql.includes('INSERT INTO tk_quotation_revision'))[1][2]).toBe(expectedUndoAction)
+  })
+
+  it('rejects pre stage for domestic quotation', async () => {
+    state.body = { id: 10, stage: 'pre', action: 'approve' }
+    const { reviewDomesticQuotation } = await import('../../server/utils/quotation.ts')
+    const response = await reviewDomesticQuotation({})
+    expect(response).toMatchObject({ code: 500, msg: '审核阶段不符合规范' })
   })
 
   it.each([
@@ -225,9 +233,9 @@ describe('Nitro quotation write validation responses', () => {
     expect(response).toMatchObject({ code: 409, msg: '只有待初审状态的报价单可以撤回' })
   })
 
-  it('withdraws PENDING_INITIAL quotation to DRAFT successfully', async () => {
+  it('withdraws PENDING_PRE_REVIEW foreign quotation to DRAFT successfully', async () => {
     state.params = { id: '10' }
-    state.connection.query.mockResolvedValueOnce([[{ id: 10, salesperson_id: 1, status: 'PENDING_INITIAL', quote_no: 'Q123' }], []])
+    state.connection.query.mockResolvedValueOnce([[{ id: 10, salesperson_id: 1, status: 'PENDING_PRE_REVIEW', quote_no: 'Q123' }], []])
     const response = await withdrawQuotation({})
 
     expect(response).toMatchObject({ code: 200, msg: '报价单已成功撤回为草稿', data: { id: 10, status: 'DRAFT' } })

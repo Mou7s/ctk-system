@@ -1,6 +1,8 @@
 import * as XLSX from 'xlsx/xlsx.mjs'
-import { unzipSync } from 'fflate'
-import { readFileSync } from 'node:fs'
+import { unzipSync, zipSync } from 'fflate'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildQuotationTemplateWorkbook, populateQuotationWorkbook, patchUploadedQuotationWorkbook, quotationTemplatePath } from '../../server/utils/quotation.ts'
 import { parseQuotationWorkbook } from '../../server/utils/quotation-parser.ts'
@@ -499,5 +501,61 @@ describe('quotation template generation', () => {
     expect(widthMatch).not.toBeNull()
     const jWidth = parseFloat(widthMatch[1])
     expect(jWidth).toBeGreaterThanOrEqual(15.0)
+  })
+
+  it('prefers NUXT_QUOTATION_TEMPLATE_DIR and falls back to bundled templates when missing', () => {
+    const prevDir = process.env.NUXT_QUOTATION_TEMPLATE_DIR
+    const tempDir = mkdtempSync(join(tmpdir(), 'ctk-quotation-tpl-'))
+    const customForeignPath = join(tempDir, '外贸销售报价单模板.xlsx')
+    try {
+      writeFileSync(customForeignPath, readFileSync(quotationTemplatePath()))
+      process.env.NUXT_QUOTATION_TEMPLATE_DIR = tempDir
+
+      expect(quotationTemplatePath('外贸销售报价单模板.xlsx')).toBe(customForeignPath)
+      expect(quotationTemplatePath('内贸销售报价单模板.xlsx')).toMatch(/server\/templates\/内贸销售报价单模板\.xlsx$/u)
+    } finally {
+      if (prevDir === undefined) delete process.env.NUXT_QUOTATION_TEMPLATE_DIR
+      else process.env.NUXT_QUOTATION_TEMPLATE_DIR = prevDir
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves private template company website in I2 unless overridden by env', () => {
+    const prevWebsite = process.env.NUXT_QUOTATION_COMPANY_WEBSITE
+    const template = readFileSync(quotationTemplatePath())
+    const files = unzipSync(template)
+    const decoder = new TextDecoder('utf-8')
+    const encoder = new TextEncoder()
+    const customWebsite = 'https://custom.example.test'
+    if (files['xl/sharedStrings.xml']) {
+      files['xl/sharedStrings.xml'] = encoder.encode(
+        decoder.decode(files['xl/sharedStrings.xml']).replaceAll(WEBSITE, customWebsite),
+      )
+    }
+    files['xl/worksheets/sheet1.xml'] = encoder.encode(
+      decoder.decode(files['xl/worksheets/sheet1.xml']).replaceAll(WEBSITE, customWebsite),
+    )
+    const privateTemplate = Buffer.from(zipSync(files))
+
+    try {
+      delete process.env.NUXT_QUOTATION_COMPANY_WEBSITE
+      const exported = buildQuotationTemplateWorkbook(privateTemplate, {
+        customer_name: '客户A',
+        rate: 7.2,
+      }, [{ line_no: 1, ctk_mpn: 'CTK-1', final_price_rmb: 72 }])
+      const wb = XLSX.read(exported, { type: 'buffer' })
+      expect(wb.Sheets[wb.SheetNames[0]].I2?.v).toBe(customWebsite)
+
+      process.env.NUXT_QUOTATION_COMPANY_WEBSITE = 'https://override.example.test'
+      const overridden = buildQuotationTemplateWorkbook(privateTemplate, {
+        customer_name: '客户A',
+        rate: 7.2,
+      }, [{ line_no: 1, ctk_mpn: 'CTK-1', final_price_rmb: 72 }])
+      const wbOverridden = XLSX.read(overridden, { type: 'buffer' })
+      expect(wbOverridden.Sheets[wbOverridden.SheetNames[0]].I2?.v).toBe('https://override.example.test')
+    } finally {
+      if (prevWebsite === undefined) delete process.env.NUXT_QUOTATION_COMPANY_WEBSITE
+      else process.env.NUXT_QUOTATION_COMPANY_WEBSITE = prevWebsite
+    }
   })
 })

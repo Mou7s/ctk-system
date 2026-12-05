@@ -47,8 +47,8 @@ flowchart LR
 
 | 模块 | 前端路由 | 核心能力 | 主要数据与集成 |
 | --- | --- | --- | --- |
-| 外贸销售报价单 | `/tk_custom/quotation` | 基于 RevoGrid 的多列电子表格编辑、批量粘贴/撤销、低价校验、终端客户冲突检测、有效期管理、多模板 Excel 导出与到期提醒 | MySQL、服务端 Excel 模板、企业微信通知 |
-| 内贸销售报价单 | `/tk_custom/domesticQuotation` | 面向内贸口径的简化报价单维护、单位换算、月度汇总推送与 Excel 导出 | MySQL、企业微信通知 |
+| 外贸销售报价单 | `/tk_custom/quotation` | 基于 RevoGrid 的多列电子表格编辑、批量粘贴/撤销、四级审批流（初审 → 二审 → 三审 → 终审，支持改价/退回/撤销/催办与移动端审核）、低价校验、终端客户冲突检测、有效期管理、多模板 Excel 导出与到期提醒 | MySQL、服务端 Excel 模板、企业微信通知 |
+| 内贸销售报价单 | `/tk_custom/domesticQuotation` | 面向内贸口径的简化报价单维护、三级审批流（初审 → 二审 → 终审）、单位换算、月度汇总推送与 Excel 导出 | MySQL、企业微信通知 |
 | 销售价格走势 | `/tk_custom/salesPriceTrend` | 按客户/物料追踪历史报价与成交价格波动曲线 | MySQL、K3 SQL Server、ECharts |
 | 客户逾期应收 | `/tk_custom/customerOverdueAr` | 逾期应收账款查询、账龄分析、业务备注维护与定时催收提醒 | K3 SQL Server、MySQL、企业微信通知 |
 | 客户样品进度 | `/tk_custom/sampleProgress` | 客户打样全流程进度跟踪、表格化行内编辑与状态导出 | MySQL |

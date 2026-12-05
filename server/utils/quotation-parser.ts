@@ -412,6 +412,85 @@ function extractLegacyMetadata(matrix: unknown[][]): { deliveryTerms: string; va
   return { deliveryTerms, validity, paymentTerm, contact }
 }
 
+function extractCompactRowHeader(matrix: unknown[][]): {
+  customerName: string
+  endUser: string
+  country: string
+  city: string
+  customerStyle: string
+  rate: number | null
+  quoteDate: string | null
+  deliveryTerms: string
+  validity: string
+  paymentTerm: string
+  contact: string
+} | null {
+  for (let r = 0; r < Math.min(matrix.length - 1, 5); r += 1) {
+    const labels = (matrix[r] || []).map(normalize)
+    const hasCustomer = labels.some((v) => v === 'customer' || v === 'quoteto')
+    const hasTerms = labels.some((v) => v.includes('tradingterms') || v.includes('paymentterms'))
+    const hasCountryOrRate = labels.some((v) => v === 'country' || v === 'exchangerate')
+    if (!hasCustomer || !hasTerms || !hasCountryOrRate) continue
+
+    const values = matrix[r + 1] || []
+    let customerName = ''
+    let endUser = ''
+    let country = ''
+    let city = ''
+    let customerStyle = ''
+    let rate: number | null = null
+    let quoteDate: string | null = null
+    let deliveryTerms = ''
+    let validity = ''
+    let paymentTerm = ''
+    let contact = ''
+
+    labels.forEach((norm, c) => {
+      if (!norm) return
+      const val = values[c]
+      if (!customerName && (norm === 'customer' || norm === 'quoteto')) {
+        customerName = cleanQuotationText(val)
+      } else if (!endUser && norm.includes('enduser')) {
+        endUser = cleanQuotationText(val)
+      } else if (!country && norm === 'country') {
+        country = optionText('country', val)
+      } else if (!city && norm === 'city') {
+        city = cleanQuotationText(val)
+      } else if (!customerStyle && (norm.includes('customertype') || norm.includes('style'))) {
+        customerStyle = optionText('customerStyle', val)
+      } else if (rate == null && (norm.includes('exchangerate') || norm === 'rate')) {
+        rate = parseRate(val)
+      } else if (!quoteDate && (norm.includes('quotedate') || norm === 'date')) {
+        quoteDate = dateText(val)
+      } else if (!deliveryTerms && (norm.includes('tradingterms') || norm.includes('deliveryterms'))) {
+        deliveryTerms = clearTermPlaceholder(text(val).replace(/[;；]+\s*$/u, '').trim())
+      } else if (!validity && (norm.includes('quotationvalid') || norm.includes('valid'))) {
+        const raw = clearTermPlaceholder(val)
+        validity = normalizeQuotationValidity(raw) || raw
+      } else if (!paymentTerm && norm.includes('paymentterm')) {
+        paymentTerm = clearTermPlaceholder(text(val).replace(/[;；]+\s*$/u, '').trim())
+      } else if (!contact && norm === 'contact') {
+        contact = clearTermPlaceholder(val)
+      }
+    })
+
+    return {
+      customerName,
+      endUser,
+      country,
+      city,
+      customerStyle,
+      rate,
+      quoteDate: quoteDate || null,
+      deliveryTerms,
+      validity,
+      paymentTerm,
+      contact,
+    }
+  }
+  return null
+}
+
 function extractHeaderFields(matrix: unknown[][]): {
   customerName: string
   endUser: string
@@ -421,6 +500,18 @@ function extractHeaderFields(matrix: unknown[][]): {
   rate: number | null
   quoteDate: string | null
 } {
+  const compact = extractCompactRowHeader(matrix)
+  if (compact) {
+    return {
+      customerName: compact.customerName,
+      endUser: compact.endUser,
+      city: compact.city,
+      country: compact.country,
+      customerStyle: compact.customerStyle,
+      rate: compact.rate,
+      quoteDate: compact.quoteDate,
+    }
+  }
   let customerName = ''
   let endUser = ''
   let city = ''
@@ -515,6 +606,15 @@ function extractHeaderFields(matrix: unknown[][]): {
 }
 
 function extractMetadata(matrix: unknown[][]): { deliveryTerms: string; validity: string; paymentTerm: string; contact: string } {
+  const compact = extractCompactRowHeader(matrix)
+  if (compact) {
+    return {
+      deliveryTerms: compact.deliveryTerms,
+      validity: compact.validity,
+      paymentTerm: compact.paymentTerm,
+      contact: compact.contact,
+    }
+  }
   const sentence = extractTermsSentence(matrix)
   const legacy = extractLegacyMetadata(matrix)
   return {

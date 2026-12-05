@@ -75,7 +75,7 @@
             </div>
 
             <div class="flex shrink-0 items-center gap-2">
-              <span class="hidden text-xs text-muted 2xl:inline" title="普通业务员仅展示本人创建的记录；初审人、二审人和终审人员可查看与审批全部记录。">业务员仅看本人 · 审核人看全部</span>
+              <span class="hidden text-xs text-muted 2xl:inline" title="普通业务员仅展示本人创建的记录；初审人、二审人、三审人和终审人员可查看与审批全部记录。">业务员仅看本人 · 审核人看全部</span>
               <UBadge color="neutral" variant="subtle" size="sm">共 {{ total }} 条</UBadge>
               <UButton
                 icon="i-lucide-refresh-cw"
@@ -287,7 +287,7 @@
     <!-- 新建报价单：表格录入 / Excel 模板上传 -->
     <UModal v-model:open="uploadOpen" :title="uploadModalTitle" :ui="uploadModalUi">
       <template #body>
-        <div class="quotation-entry-body flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-muted/20 p-2.5 sm:overflow-hidden sm:p-3">
+        <div class="quotation-entry-body flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-muted/20 p-2.5 sm:p-3">
           <!-- 录入方式切换与说明 -->
           <div class="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-default bg-elevated px-3 py-1.5 shadow-xs">
             <div class="flex items-center gap-1 rounded-lg bg-muted/70 p-0.5 border border-default/40">
@@ -480,8 +480,8 @@
               </div>
             </div>
 
-            <!-- 报价明细表格区：顶满剩余高度 -->
-            <div class="quotation-entry-lines flex h-[24rem] min-h-[24rem] shrink-0 flex-col overflow-hidden rounded-lg border border-muted bg-elevated shadow-xs sm:h-auto sm:min-h-0 sm:flex-1">
+            <!-- 报价明细表格区：顶满剩余高度，同时在矮屏/展开提醒时保留最小高度 -->
+            <div class="quotation-entry-lines flex h-[24rem] min-h-[24rem] shrink-0 flex-col overflow-hidden rounded-lg border border-muted bg-elevated shadow-xs sm:h-auto sm:min-h-[18rem] sm:flex-1">
               <!-- 紧凑单行明细工具栏：说明文字放入 title，按钮严格同一行，高度仅 36px -->
               <div class="flex shrink-0 items-center justify-between gap-2 border-b border-muted bg-muted/20 px-3 py-1.5">
                 <div class="flex items-center gap-1.5 min-w-0">
@@ -505,8 +505,8 @@
               </div>
 
               <!-- 明细输入表格交给 RevoGrid 自己渲染 -->
-              <TkQuotationLowPriceNotice :customer-name="formData.customerName" :lines="formData.lines" :id="editingId || 0" />
-              <div class="min-h-0 flex-1 overflow-hidden">
+              <TkQuotationLowPriceNotice class="mx-2.5 mt-2" :customer-name="formData.customerName" :lines="formData.lines" :id="editingId || 0" />
+              <div class="min-h-[14rem] flex-1 overflow-hidden">
                 <TkQuotationGrid
                   ref="formGridRef"
                   :lines="formData.lines"
@@ -836,9 +836,10 @@
                   <div class="col-span-2 truncate">付款方式：<b class="text-highlighted font-normal">{{ detail.paymentTerm || '-' }}</b></div>
                   <div class="col-span-2">联系人：<b class="text-highlighted font-normal">{{ detail.contactText || '-' }}</b></div>
                 </div>
-                <div v-if="detail.initialComment || detail.secondComment || detail.finalComment" class="border-t border-muted pt-1.5 space-y-1 text-[11px]">
-                  <div v-if="detail.initialComment" class="text-primary truncate">初审：{{ detail.initialComment }}</div>
-                  <div v-if="detail.secondComment" class="text-primary truncate">二审：{{ detail.secondComment }}</div>
+                <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="border-t border-muted pt-1.5 space-y-1 text-[11px]">
+                  <div v-if="detail.preComment" class="text-primary truncate">初审：{{ detail.preComment }}</div>
+                  <div v-if="detail.initialComment" class="text-primary truncate">二审：{{ detail.initialComment }}</div>
+                  <div v-if="detail.secondComment" class="text-primary truncate">三审：{{ detail.secondComment }}</div>
                   <div v-if="detail.finalComment" class="text-amber-500 truncate">终审：{{ detail.finalComment }}</div>
                 </div>
               </div>
@@ -913,9 +914,10 @@
                 <div class="truncate" :title="detail.paymentTerm">付款方式：<b class="text-highlighted font-normal">{{ detail.paymentTerm || '-' }}</b></div>
               </div>
 
-              <div v-if="detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
-                <span v-if="detail.initialComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">初审意见: {{ detail.initialComment }}</span>
-                <span v-if="detail.secondComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">二审意见: {{ detail.secondComment }}</span>
+              <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span v-if="detail.preComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.preComment">初审意见: {{ detail.preComment }}</span>
+                <span v-if="detail.initialComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">二审意见: {{ detail.initialComment }}</span>
+                <span v-if="detail.secondComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">三审意见: {{ detail.secondComment }}</span>
                 <span v-if="detail.finalComment" class="max-w-md truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
               </div>
 
@@ -994,7 +996,7 @@
           />
 
           <!-- 中间唯一滚动区：桌面走 RevoGrid 的范围选择与剪贴板；手机没有鼠标语义（双击/框选/Ctrl+V），换成只读卡片 -->
-          <TkQuotationLowPriceNotice v-if="detail && detail.status !== 'APPROVED'" :lines="editableLines" :id="detail.id" />
+          <TkQuotationLowPriceNotice v-if="detail && detail.status !== 'APPROVED'" class="mx-4 mt-2" :lines="editableLines" :id="detail.id" />
           <div class="quotation-detail-lines min-h-0 flex-1 overflow-hidden">
             <TkQuotationLineCards
               v-if="isPhone"
@@ -1184,7 +1186,7 @@
               <UButton color="neutral" variant="outline" size="sm" @click="closeDetail">关闭</UButton>
               <UButton v-if="detail?.canEditDraft" color="neutral" variant="outline" size="sm" icon="i-lucide-square-pen" @click="openEdit(detail)">{{ detail?.status === 'RETURNED' ? '修改报价单' : '编辑草稿' }}</UButton>
               <UButton v-if="detail?.canEditDraft" color="primary" size="sm" icon="i-lucide-send" :loading="draftSubmitting" @click="handleSubmitDraft(detail)">{{ detail?.status === 'RETURNED' ? '修改后重新提交初审' : '确认提交初审' }}</UButton>
-              <UButton v-if="(detail?.canInitialReview || detail?.canSecondReview || detail?.canFinalReview) && !reviewStage" color="primary" size="sm" icon="i-lucide-clipboard-pen-line" @click="startReview">{{ reviewBeginLabel }}</UButton>
+              <UButton v-if="(detail?.canPreReview || detail?.canInitialReview || detail?.canSecondReview || detail?.canFinalReview) && !reviewStage" color="primary" size="sm" icon="i-lucide-clipboard-pen-line" @click="startReview">{{ reviewBeginLabel }}</UButton>
             </div>
           </div>
         </div>
@@ -1262,8 +1264,9 @@ const listQuery = reactive({ pageNum: 1, pageSize: 50, keyword: '', status: '' }
 const listDateRange = ref([])
 const statusOptions = [
   { label: '草稿', value: 'DRAFT' },
-  { label: '待初审', value: 'PENDING_INITIAL' },
-  { label: '待二审', value: 'PENDING_SECOND' },
+  { label: '待初审', value: 'PENDING_PRE_REVIEW' },
+  { label: '待二审', value: 'PENDING_INITIAL' },
+  { label: '待三审', value: 'PENDING_SECOND' },
   { label: '待终审', value: 'PENDING_FINAL' },
   { label: '已退回', value: 'RETURNED' },
   { label: '已通过', value: 'APPROVED' },
@@ -1300,7 +1303,7 @@ async function undoApproval(record) {
 }
 
 function canReviewRow(row) {
-  return Boolean(row?.canInitialReview || row?.canSecondReview || row?.canFinalReview)
+  return Boolean(row?.canPreReview || row?.canInitialReview || row?.canSecondReview || row?.canFinalReview)
 }
 
 /**
@@ -1570,8 +1573,9 @@ const reviewAction = ref('approve')
 const reviewComment = ref('')
 const reviewing = ref(false)
 const reviewStageText = computed(() => ({
-  initial: '初审中',
-  second: '二审中',
+  pre: '初审中',
+  initial: '二审中',
+  second: '三审中',
   final: '终审中',
 }[reviewStage.value] || ''))
 
@@ -1596,8 +1600,9 @@ function resetAllReviewPrices() {
 // 当前用户可以审哪一环，就显示对应的开始按钮
 const reviewBeginLabel = computed(() => {
   if (detail.value?.canFinalReview) return '开始终审'
-  if (detail.value?.canSecondReview) return '开始二审'
-  if (detail.value?.canInitialReview) return '开始初审'
+  if (detail.value?.canSecondReview) return '开始三审'
+  if (detail.value?.canInitialReview) return '开始二审'
+  if (detail.value?.canPreReview) return '开始初审'
   return '开始审核'
 })
 
@@ -2971,7 +2976,13 @@ function closeDetail() {
 
 // 进入审核态：审核人只读明细与条款，填意见后选「通过」或「退回业务员」
 function startReview() {
-  reviewStage.value = detail.value?.canFinalReview ? 'final' : detail.value?.canSecondReview ? 'second' : 'initial'
+  reviewStage.value = detail.value?.canFinalReview
+    ? 'final'
+    : detail.value?.canSecondReview
+      ? 'second'
+      : detail.value?.canInitialReview
+        ? 'initial'
+        : 'pre'
   reviewAction.value = 'approve'
   reviewComment.value = ''
   reviewCommentError.value = ''
@@ -3089,7 +3100,7 @@ function canWithdrawRow(row) {
   const currentUserId = Number(userStore.id)
   const isOwner = Number(row.salespersonId) === currentUserId
   const isAdmin = currentUserId === 1 || userStore.roles?.includes('admin')
-  return (isOwner || isAdmin) && String(row.status) === 'PENDING_INITIAL' && canUpload.value
+  return (isOwner || isAdmin) && String(row.status) === 'PENDING_PRE_REVIEW' && canUpload.value
 }
 
 async function handleWithdraw(record) {
@@ -3120,8 +3131,9 @@ function canDownloadRow(row) {
 function statusColor(status) {
   const map = {
     DRAFT: 'neutral',
-    PENDING_INITIAL: 'warning',
-    PENDING_SECOND: 'info',
+    PENDING_PRE_REVIEW: 'warning',
+    PENDING_INITIAL: 'info',
+    PENDING_SECOND: 'secondary',
     PENDING_FINAL: 'primary',
     RETURNED: 'error',
     APPROVED: 'success',

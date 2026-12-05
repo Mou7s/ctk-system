@@ -5,11 +5,12 @@ import { errorMessage } from './response'
  * 销售报价单审核提醒（企业微信）。
  *
  * 触发点（都由 `quotation.ts` 在事务提交后调用，见各 handler 的 afterCommit）：
- * - initial：业务员提交 / 上传报价单进入「待初审」→ 提醒初审人
- * - second：初审通过进入「待二审」（内外贸）→ 提醒二审人
- * - final：二审通过进入「待终审」（内外贸）→ 提醒终审人
+ * - pre：外贸业务员提交 / 上传报价单进入「待初审（PENDING_PRE_REVIEW）」→ 提醒外贸初审人
+ * - initial：外贸初审通过进入「待二审（PENDING_INITIAL）」，或内贸提交进入「待初审（PENDING_INITIAL）」→ 提醒对应审核人
+ * - second：外贸二审通过进入「待三审（PENDING_SECOND）」，或内贸初审通过进入「待二审（PENDING_SECOND）」→ 提醒对应审核人
+ * - final：外贸三审通过 / 内贸二审通过进入「待终审（PENDING_FINAL）」→ 提醒终审人
  * - approved：终审通过 → 按申请人的系统账号精确匹配企业微信工作号并提醒申请人
- * - return：初审 / 二审 / 终审任一环节退回 → 提醒该单所有经手过的人
+ * - return：任一审核环节退回 → 提醒该单所有经手过的人
  *   （业务员 + 已审过的各级审核人，由调用方按留痕动态给出，不走 sys_config 固定收件人）
  *
  * 规则：
@@ -19,15 +20,16 @@ import { errorMessage } from './response'
  *
  * 配置（sys_config）：
  * - wx.work.corpId / wx.work.corpSecret / wx.work.agentId  企微应用凭证（与库存预警共用）
- * - tk.quotation.notify.initialReviewer  初审提醒接收人，逗号分隔，可写企微 userid 或姓名
- * - tk.quotation.notify.secondReviewer   外贸二审提醒接收人
- * - tk.quotation.notify.finalReviewer    终审提醒接收人
+ * - tk.quotation.notify.preReviewer      外贸初审提醒接收人，逗号分隔，可写企微 userid 或姓名
+ * - tk.quotation.notify.initialReviewer  外贸二审提醒接收人
+ * - tk.quotation.notify.secondReviewer   外贸三审提醒接收人
+ * - tk.quotation.notify.finalReviewer    外贸终审提醒接收人
  * - tk.quotation.domestic.notify.*       内贸初审 / 二审 / 终审提醒接收人（不回落到外贸配置）
  * 收件人只能解析为有效 wxuser 工作账号；无法匹配时跳过，不将姓名、手机号等原值发给企业微信。
  * 外贸未配置时回落到下面的默认接收人。
  */
 
-export type QuotationNotifyStage = 'initial' | 'second' | 'final'
+export type QuotationNotifyStage = 'pre' | 'initial' | 'second' | 'final'
 
 export type QuotationNotifyTarget = {
   businessType?: 'FOREIGN' | 'DOMESTIC'
@@ -82,6 +84,7 @@ const CONFIG_KEYS = [
   'wx.work.corpId',
   'wx.work.corpSecret',
   'wx.work.agentId',
+  'tk.quotation.notify.preReviewer',
   'tk.quotation.notify.initialReviewer',
   'tk.quotation.notify.secondReviewer',
   'tk.quotation.notify.finalReviewer',
@@ -92,31 +95,46 @@ const CONFIG_KEYS = [
 ] as const
 
 const RECIPIENT_KEYS: Record<QuotationNotifyStage, string> = {
+  pre: 'tk.quotation.notify.preReviewer',
   initial: 'tk.quotation.notify.initialReviewer',
   second: 'tk.quotation.notify.secondReviewer',
   final: 'tk.quotation.notify.finalReviewer',
 }
 
 const RECIPIENT_ENV_KEYS: Record<QuotationNotifyStage, string> = {
+  pre: 'NUXT_QUOTATION_NOTIFY_PRE',
   initial: 'NUXT_QUOTATION_NOTIFY_INITIAL',
   second: 'NUXT_QUOTATION_NOTIFY_SECOND',
   final: 'NUXT_QUOTATION_NOTIFY_FINAL',
 }
 
-const DOMESTIC_RECIPIENT_KEYS: Record<QuotationNotifyStage, string> = {
+const DOMESTIC_RECIPIENT_KEYS: Partial<Record<QuotationNotifyStage, string>> = {
   initial: 'tk.quotation.domestic.notify.initialReviewer',
   second: 'tk.quotation.domestic.notify.secondReviewer',
   final: 'tk.quotation.domestic.notify.finalReviewer',
 }
 
-const STAGE_LABELS: Record<QuotationNotifyStage, string> = {
+const FOREIGN_STAGE_LABELS: Record<QuotationNotifyStage, string> = {
+  pre: '初审',
+  initial: '二审',
+  second: '三审',
+  final: '终审',
+}
+
+const DOMESTIC_STAGE_LABELS: Record<QuotationNotifyStage, string> = {
+  pre: '初审',
   initial: '初审',
   second: '二审',
   final: '终审',
 }
 
+function stageLabelFor(stage: QuotationNotifyStage, businessType: 'FOREIGN' | 'DOMESTIC' = 'FOREIGN'): string {
+  return businessType === 'DOMESTIC' ? DOMESTIC_STAGE_LABELS[stage] : FOREIGN_STAGE_LABELS[stage]
+}
+
 /** 默认接收人（需通过 sys_config 或环境变量配置，默认留空）。 */
 const DEFAULT_RECIPIENTS: Record<QuotationNotifyStage, string> = {
+  pre: '',
   initial: '',
   second: '',
   final: '',
@@ -302,23 +320,12 @@ async function sendTextToUser(config: WecomAppCredentials, userId: string, conte
   }
 }
 
-const STAGE_TITLES: Record<QuotationNotifyStage, string> = {
-  initial: '【报价单待初审】',
-  second: '【报价单待二审】',
-  final: '【报价单待终审】',
-}
-
-const STAGE_HINTS: Record<QuotationNotifyStage, string> = {
-  initial: '请登录 ctk-system → 销售管理 → 报价单 处理初审。',
-  second: '请登录 ctk-system → 销售管理 → 报价单 处理二审。',
-  final: '请登录 ctk-system → 销售管理 → 报价单 处理终审。',
-}
-
 export function buildQuotationNotifyMessage(stage: QuotationNotifyStage, target: QuotationNotifyTarget): string {
   const businessType = target.businessType || 'FOREIGN'
+  const label = stageLabelFor(stage, businessType)
   const title = businessType === 'DOMESTIC'
-    ? `【内贸报价单待${STAGE_LABELS[stage]}】`
-    : STAGE_TITLES[stage]
+    ? `【内贸报价单待${label}】`
+    : `【报价单待${label}】`
   const lines = [
     target.reminder ? `${title.replace('】', '')} · ${target.reminder === 'manual' ? '申请人催审批' : '上班待审提醒'}】` : title,
     `单号：${target.quoteNo || '-'}`,
@@ -326,17 +333,28 @@ export function buildQuotationNotifyMessage(stage: QuotationNotifyStage, target:
     `业务员：${target.salespersonName || '-'}`,
     `明细：${target.lineCount == null ? '-' : `${target.lineCount} 行`}`,
   ]
-  if (stage === 'second' && !target.reminder) {
-    lines.push(`初审：${target.operatorName || '-'}（初审通过）`)
-  }
-  if (stage === 'final' && !target.reminder) {
-    const previousStageLabel = target.action === 'APPROVE_INITIAL_TO_FINAL' ? '初审' : '二审'
-    lines.push(`${previousStageLabel}：${target.operatorName || '-'}（${previousStageLabel}通过）`)
+  if (!target.reminder) {
+    if (businessType === 'FOREIGN') {
+      if (stage === 'initial' && target.action === 'APPROVE_PRE_REVIEW') {
+        lines.push(`初审：${target.operatorName || '-'}（初审通过）`)
+      } else if (stage === 'second') {
+        lines.push(`二审：${target.operatorName || '-'}（二审通过）`)
+      } else if (stage === 'final') {
+        lines.push(`三审：${target.operatorName || '-'}（三审通过）`)
+      }
+    } else {
+      if (stage === 'second') {
+        lines.push(`初审：${target.operatorName || '-'}（初审通过）`)
+      } else if (stage === 'final') {
+        const previousStageLabel = target.action === 'APPROVE_INITIAL_TO_FINAL' ? '初审' : '二审'
+        lines.push(`${previousStageLabel}：${target.operatorName || '-'}（${previousStageLabel}通过）`)
+      }
+    }
   }
   lines.push(`时间：${nowText()}`)
   lines.push(businessType === 'DOMESTIC'
-    ? `请登录 ctk-system → 销售管理 → 内贸销售报价单 处理${STAGE_LABELS[stage]}。`
-    : STAGE_HINTS[stage])
+    ? `请登录 ctk-system → 销售管理 → 内贸销售报价单 处理${label}。`
+    : `请登录 ctk-system → 销售管理 → 报价单 处理${label}。`)
   lines.push(...quotationPageLinkLines(businessType))
   return lines.join('\n')
 }
@@ -345,13 +363,14 @@ export function buildQuotationNotifyMessage(stage: QuotationNotifyStage, target:
 export async function notifyQuotationStage(stage: QuotationNotifyStage, target: QuotationNotifyTarget): Promise<QuotationNotifyResult> {
   let recipients: string[] = []
   try {
-    const config = await readWecomConfig(stage, target.businessType || 'FOREIGN')
+    const businessType = target.businessType || 'FOREIGN'
+    const config = await readWecomConfig(stage, businessType)
     recipients = config.recipients
     if (!config.corpId || !config.corpSecret || !config.agentId) {
       return { status: 'skipped', stage, recipients, message: '企业微信应用配置不完整（sys_config wx.work.*）' }
     }
     if (!recipients.length) {
-      return { status: 'skipped', stage, recipients, message: `未配置${STAGE_LABELS[stage]}提醒接收人` }
+      return { status: 'skipped', stage, recipients, message: `未配置${stageLabelFor(stage, businessType)}提醒接收人` }
     }
 
     const content = buildQuotationNotifyMessage(stage, target)

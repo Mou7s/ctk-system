@@ -4,7 +4,7 @@ import { allocateQuotationNumber } from './quotation-number'
 import { domesticPriceToKpcs, domesticQuotationUnit, pcsToKpcs, domesticPriceToPcs, domesticPackToPcs } from '../../app/packages/shared/domesticQuotationUnits.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { getHeader, getQuery, getRouterParam, readMultipartFormData, setHeader, type H3Event } from 'h3'
 import { unzipSync, zipSync } from 'fflate'
 import { getXlsxSync, loadXlsx } from './lazy-deps'
@@ -95,6 +95,7 @@ async function runQuotationReturnNotify(
 export const QUOTATION_PERMISSIONS = {
   list: 'tk_custom:quotation:list',
   upload: 'tk_custom:quotation:upload',
+  preReview: 'tk_custom:quotation:preReview',
   initialReview: 'tk_custom:quotation:initialReview',
   secondReview: 'tk_custom:quotation:secondReview',
   finalReview: 'tk_custom:quotation:finalReview',
@@ -107,6 +108,7 @@ export type QuotationBusinessType = 'FOREIGN' | 'DOMESTIC'
 export const DOMESTIC_QUOTATION_PERMISSIONS = {
   list: 'tk_custom:domesticQuotation:list',
   upload: 'tk_custom:domesticQuotation:upload',
+  preReview: '',
   initialReview: 'tk_custom:domesticQuotation:initialReview',
   secondReview: 'tk_custom:domesticQuotation:secondReview',
   finalReview: 'tk_custom:domesticQuotation:finalReview',
@@ -123,21 +125,32 @@ function quotationPermissions(businessType: QuotationBusinessType) {
   return QUOTATION_PERMISSIONS_BY_TYPE[businessType]
 }
 
-export type QuotationReviewStage = 'initial' | 'second' | 'final'
+export type QuotationReviewStage = 'pre' | 'initial' | 'second' | 'final'
 
-const REVIEW_STAGE_LABELS: Record<QuotationReviewStage, string> = {
-  initial: '初审',
-  second: '二审',
-  final: '终审',
+function reviewStageLabel(stage: QuotationReviewStage, businessType: QuotationBusinessType = 'FOREIGN'): string {
+  if (businessType === 'DOMESTIC') {
+    return ({ pre: '初审', initial: '初审', second: '二审', final: '终审' } as Record<QuotationReviewStage, string>)[stage]
+  }
+  return ({ pre: '初审', initial: '二审', second: '三审', final: '终审' } as Record<QuotationReviewStage, string>)[stage]
+}
+
+function firstPendingStatus(businessType: QuotationBusinessType = 'FOREIGN'): QuotationStatus {
+  return businessType === 'FOREIGN' ? 'PENDING_PRE_REVIEW' : 'PENDING_INITIAL'
+}
+
+function firstNotifyStage(businessType: QuotationBusinessType = 'FOREIGN'): QuotationNotifyStage {
+  return businessType === 'FOREIGN' ? 'pre' : 'initial'
 }
 
 /**
- * 报价单状态机：内外贸都是草稿 → 待初审 → 待二审 → 待终审 → 已通过；
- * 初审 / 二审 / 终审都可以「退回」，退回一律落到「已退回」= 单据回到业务员手里；
- * 业务员改完重新提交时从初审重跑（不再存在「退回到某一级审核人」）。
+ * 报价单状态机：
+ * - 外贸四级：草稿 → 待初审(PENDING_PRE_REVIEW) → 待二审(PENDING_INITIAL) → 待三审(PENDING_SECOND) → 待终审(PENDING_FINAL) → 已通过
+ * - 内贸三级：草稿 → 待初审(PENDING_INITIAL) → 待二审(PENDING_SECOND) → 待终审(PENDING_FINAL) → 已通过
+ * 任一环节都可以「退回」，退回一律落到「已退回」= 单据回到业务员手里；
+ * 业务员改完重新提交时从各自第一关重跑（不再存在「退回到某一级审核人」）。
  * 审核人可在当前环节改价并留意见，不改条款；退回时不保存改价。
  */
-export type QuotationStatus = 'DRAFT' | 'PENDING_INITIAL' | 'PENDING_SECOND' | 'PENDING_FINAL' | 'RETURNED' | 'APPROVED'
+export type QuotationStatus = 'DRAFT' | 'PENDING_PRE_REVIEW' | 'PENDING_INITIAL' | 'PENDING_SECOND' | 'PENDING_FINAL' | 'RETURNED' | 'APPROVED'
 
 function exportPaymentTerm(value: unknown): string {
   return String(value ?? '').trim().replace(/^payment\s*term\s*:\s*/iu, '')
@@ -150,11 +163,25 @@ const LINE_COLUMNS = `
   initial_price_rmb, initial_price_usd, final_price_rmb, final_price_usd, customer_material_name, min_pack_count
 `
 
-function statusLabel(status: unknown): string {
+function statusLabel(status: unknown, businessType: QuotationBusinessType = 'FOREIGN'): string {
+  if (businessType === 'DOMESTIC') {
+    return ({
+      DRAFT: '草稿',
+      PENDING_INITIAL: '待初审',
+      PENDING_SECOND: '待二审',
+      PENDING_FINAL: '待终审',
+      RETURNED: '已退回',
+      APPROVED: '已通过',
+      // 旧口径的历史状态（退回到某一级审核人），只为展示存量老单而保留
+      RETURNED_TO_INITIAL: '已退回',
+      RETURNED_TO_SECOND: '已退回',
+    } as Record<string, string>)[String(status)] || String(status || '')
+  }
   return ({
     DRAFT: '草稿',
-    PENDING_INITIAL: '待初审',
-    PENDING_SECOND: '待二审',
+    PENDING_PRE_REVIEW: '待初审',
+    PENDING_INITIAL: '待二审',
+    PENDING_SECOND: '待三审',
     PENDING_FINAL: '待终审',
     RETURNED: '已退回',
     APPROVED: '已通过',
@@ -259,8 +286,12 @@ function mapQuotationRow(row: any) {
     salespersonId: Number(row.salesperson_id),
     salespersonName: row.salesperson_name || '',
     status: row.status,
-    statusLabel: statusLabel(row.status),
+    statusLabel: statusLabel(row.status, (row.business_type || 'FOREIGN') as QuotationBusinessType),
     lineCount: Number(row.line_count || 0),
+    preReviewerId: row.pre_reviewer_id == null ? null : Number(row.pre_reviewer_id),
+    preReviewerName: row.pre_reviewer_name || '',
+    preReviewTime: formatDateTime(row.pre_review_time),
+    preComment: row.pre_comment || '',
     initialReviewerId: row.initial_reviewer_id == null ? null : Number(row.initial_reviewer_id),
     initialReviewerName: row.initial_reviewer_name || '',
     initialReviewTime: formatDateTime(row.initial_review_time),
@@ -313,27 +344,51 @@ function mapLineRow(row: any) {
   }
 }
 
-function mapRevisionRow(row: any) {
-  const actionLabels: Record<string, string> = {
-    UPLOAD: '上传报价单',
-    DRAFT_SAVE: '保存报价单草稿',
-    SUBMIT_INITIAL: '提交初审',
-    APPROVE_INITIAL: '初审通过并提交二审',
-    APPROVE_INITIAL_TO_FINAL: '初审通过并提交终审',
-    APPROVE_SECOND: '二审通过并提交终审',
-    RETURN_BY_INITIAL: '初审退回业务员',
-    RETURN_BY_SECOND: '二审退回业务员',
-    RETURN_BY_FINAL: '终审退回业务员',
-    APPROVE_FINAL: '终审通过',
-    UNDO_INITIAL: '撤销初审通过',
-    UNDO_SECOND: '撤销二审通过',
-    UNDO_FINAL: '撤销终审通过',
-    WITHDRAW_TO_DRAFT: '撤回为草稿',
-    // 旧口径的历史动作，只为展示存量留痕而保留
-    RESUBMIT_FINAL: '退回后再次提交终审',
-    RETURN_TO_INITIAL: '退回初审',
-    RETURN_TO_SECOND: '退回二审',
-  }
+function mapRevisionRow(row: any, businessType: QuotationBusinessType = 'FOREIGN') {
+  const actionLabels: Record<string, string> = businessType === 'DOMESTIC'
+    ? {
+        UPLOAD: '上传报价单',
+        DRAFT_SAVE: '保存报价单草稿',
+        SUBMIT_INITIAL: '提交初审',
+        APPROVE_INITIAL: '初审通过并提交二审',
+        APPROVE_INITIAL_TO_FINAL: '初审通过并提交终审',
+        APPROVE_SECOND: '二审通过并提交终审',
+        RETURN_BY_INITIAL: '初审退回业务员',
+        RETURN_BY_SECOND: '二审退回业务员',
+        RETURN_BY_FINAL: '终审退回业务员',
+        APPROVE_FINAL: '终审通过',
+        UNDO_INITIAL: '撤销初审通过',
+        UNDO_SECOND: '撤销二审通过',
+        UNDO_FINAL: '撤销终审通过',
+        WITHDRAW_TO_DRAFT: '撤回为草稿',
+        // 旧口径的历史动作，只为展示存量留痕而保留
+        RESUBMIT_FINAL: '退回后再次提交终审',
+        RETURN_TO_INITIAL: '退回初审',
+        RETURN_TO_SECOND: '退回二审',
+      }
+    : {
+        UPLOAD: '上传报价单',
+        DRAFT_SAVE: '保存报价单草稿',
+        SUBMIT_INITIAL: '提交初审',
+        APPROVE_PRE_REVIEW: '初审通过并提交二审',
+        APPROVE_INITIAL: '二审通过并提交三审',
+        APPROVE_INITIAL_TO_FINAL: '二审通过并提交终审',
+        APPROVE_SECOND: '三审通过并提交终审',
+        RETURN_BY_PRE_REVIEW: '初审退回业务员',
+        RETURN_BY_INITIAL: '二审退回业务员',
+        RETURN_BY_SECOND: '三审退回业务员',
+        RETURN_BY_FINAL: '终审退回业务员',
+        APPROVE_FINAL: '终审通过',
+        UNDO_PRE_REVIEW: '撤销初审通过',
+        UNDO_INITIAL: '撤销二审通过',
+        UNDO_SECOND: '撤销三审通过',
+        UNDO_FINAL: '撤销终审通过',
+        WITHDRAW_TO_DRAFT: '撤回为草稿',
+        // 旧口径的历史动作，只为展示存量留痕而保留
+        RESUBMIT_FINAL: '退回后再次提交终审',
+        RETURN_TO_INITIAL: '退回初审',
+        RETURN_TO_SECOND: '退回二审',
+      }
   return {
     id: Number(row.id),
     stage: row.stage || '',
@@ -352,6 +407,7 @@ export function canViewAllQuotations(session: AuthSession, businessType: Quotati
     || session.roles?.includes('admin')
     || session.permissions?.includes('*:*:*')
     || session.permissions?.includes(businessWildcard)
+    || Boolean(permissions.preReview && hasPermission(session, permissions.preReview))
     || hasPermission(session, permissions.initialReview)
     || hasPermission(session, permissions.secondReview)
     || hasPermission(session, permissions.finalReview)
@@ -363,18 +419,39 @@ function reviewerCapabilities(session: AuthSession, row: any, businessType: Quot
   const canReviewAll = canViewAllQuotations(session, businessType)
   const isAdmin = session.userId === 1
   const canUpload = hasPermission(session, permissions.upload)
-  // 「已退回」对业务员等同草稿：可编辑、可重新提交（重新提交从初审重跑）
+  // 「已退回」对业务员等同草稿：可编辑、可重新提交（重新提交从各自第一关重跑）
   const status = String(row.status)
   const editable = status === 'DRAFT' || status === 'RETURNED'
-  // 2026-09-27 前内贸初审后直接进终审、没有二审人，这类旧单撤销只能回到初审
+  // 2026-09-27 前内贸初审后直接进终审、没有二审人，这类旧单撤销只能回到初审；
+  // 2026-12-03 前外贸无前置初审人（pre_reviewer_id 为空），处于 PENDING_INITIAL 时不支持撤销到前置环节
   const legacyDomesticFinal = businessType === 'DOMESTIC' && row.second_reviewer_id == null
-  const undoStage = status === 'APPROVED' ? 'final' : status === 'PENDING_FINAL' ? (legacyDomesticFinal ? 'initial' : 'second') : status === 'PENDING_SECOND' ? 'initial' : ''
-  const undoPermission = undoStage === 'second' ? permissions.secondReview : undoStage === 'initial' ? permissions.initialReview : permissions.finalReview
+  const undoStage = status === 'APPROVED'
+    ? 'final'
+    : status === 'PENDING_FINAL'
+      ? (legacyDomesticFinal ? 'initial' : 'second')
+      : status === 'PENDING_SECOND'
+        ? 'initial'
+        : (businessType === 'FOREIGN' && status === 'PENDING_INITIAL' && row.pre_reviewer_id != null)
+          ? 'pre'
+          : ''
+  const undoPermission = undoStage === 'pre'
+    ? permissions.preReview
+    : undoStage === 'second'
+      ? permissions.secondReview
+      : undoStage === 'initial'
+        ? permissions.initialReview
+        : permissions.finalReview
+  const pendingStatuses = businessType === 'FOREIGN'
+    ? ['PENDING_PRE_REVIEW', 'PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL']
+    : ['PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL']
   return {
     undoReviewStage: undoStage,
-    canUndoReview: Boolean(undoStage) && hasPermission(session, undoPermission) && Number(row[`${undoStage}_reviewer_id`]) === session.userId,
+    canUndoReview: Boolean(undoStage && undoPermission) && hasPermission(session, undoPermission) && Number(row[`${undoStage}_reviewer_id`]) === session.userId,
     canEditDraft: canUpload && isOwner && editable,
     canDeleteDraft: canUpload && (isOwner || isAdmin) && status === 'DRAFT',
+    canPreReview: businessType === 'FOREIGN'
+      && Boolean(permissions.preReview && hasPermission(session, permissions.preReview))
+      && status === 'PENDING_PRE_REVIEW',
     canInitialReview: hasPermission(session, permissions.initialReview)
       && status === 'PENDING_INITIAL',
     canSecondReview: hasPermission(session, permissions.secondReview)
@@ -385,10 +462,10 @@ function reviewerCapabilities(session: AuthSession, row: any, businessType: Quot
       && status === 'APPROVED'
       && (isOwner || canReviewAll),
     canUpload,
-    canRemind: isOwner && ['PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL'].includes(status),
+    canRemind: isOwner && pendingStatuses.includes(status),
     canWithdraw: canUpload
       && (isOwner || isAdmin)
-      && status === 'PENDING_INITIAL',
+      && status === firstPendingStatus(businessType),
   }
 }
 
@@ -401,7 +478,7 @@ async function fetchQuotation(pool: Pool | PoolConnection, id: number, forUpdate
   return { header, lines }
 }
 
-async function fetchRevisions(pool: Pool, id: number) {
+async function fetchRevisions(pool: Pool, id: number, businessType: QuotationBusinessType = 'FOREIGN') {
   const [rows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
     SELECT id, stage, action, comment_text, operator_name, create_time
     FROM tk_quotation_revision
@@ -412,7 +489,7 @@ async function fetchRevisions(pool: Pool, id: number) {
   let round = 0
   return rows.map((row) => {
     if (String(row.action) === 'SUBMIT_INITIAL' || String(row.action) === 'UPLOAD') round += 1
-    return { ...mapRevisionRow(row), round: Math.max(round, 1) }
+    return { ...mapRevisionRow(row, businessType), round: Math.max(round, 1) }
   })
 }
 
@@ -701,7 +778,7 @@ export async function getQuotation(event: H3Event, businessType: QuotationBusine
       endUserConflicts,
       ...reviewerCapabilities(session, quotation.header, businessType),
       lines: quotation.lines.map((line) => ({ ...mapLineRow(line), endUser: headerEndUser || line.end_user || '' })),
-      revisions: await fetchRevisions(pool, id),
+      revisions: await fetchRevisions(pool, id, businessType),
     })
   }, '获取报价单详情失败')
 }
@@ -903,7 +980,7 @@ async function createQuotationHandler(event: H3Event, businessType: QuotationBus
     payload,
     async (session, connection) => {
       const number = await allocateQuotationNumber(connection, businessType)
-      const status: QuotationStatus = action === 'submit' ? 'PENDING_INITIAL' : 'DRAFT'
+      const status: QuotationStatus = action === 'submit' ? firstPendingStatus(businessType) : 'DRAFT'
       const result: any = await connection.execute(mysqlQueryOptions(`
         INSERT INTO tk_quotation
           (business_type, quote_no, input_mode, original_name, storage_path, source_sheet_name,
@@ -930,13 +1007,13 @@ async function createQuotationHandler(event: H3Event, businessType: QuotationBus
           operatorName: sessionName(session),
         }
       }
-      businessResult = apiSuccess({ id: quotationId, quoteNo: number, status, statusLabel: statusLabel(status) }, action === 'save' ? '报价单草稿已保存' : '报价单已提交初审')
+      businessResult = apiSuccess({ id: quotationId, quoteNo: number, status, statusLabel: statusLabel(status, businessType) }, action === 'save' ? '报价单草稿已保存' : '报价单已提交初审')
       return businessResult
     },
     '报价单创建失败',
     async () => {
       if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
-      await runQuotationNotify('initial', notifyTarget, businessResult)
+      await runQuotationNotify(firstNotifyStage(businessType), notifyTarget, businessResult)
     },
   )
 }
@@ -967,7 +1044,7 @@ async function updateQuotationDraftHandler(event: H3Event, businessType: Quotati
         && (body.lines || []).filter(formLineHasValues).some(line => !domesticQuotationUnit(line.unit))) {
         writeFail('历史报价存在单位待核对的明细，请先明确原计价单位，不会自动将空白单位视为KPCS', 409)
       }
-      const status: QuotationStatus = action === 'submit' ? 'PENDING_INITIAL' : 'DRAFT'
+      const status: QuotationStatus = action === 'submit' ? firstPendingStatus(businessType) : 'DRAFT'
       await connection.execute(mysqlQueryOptions(`
         UPDATE tk_quotation
         SET input_mode = 'FORM', original_name = '系统录入', storage_path = '', source_sheet_name = '报价单',
@@ -994,13 +1071,13 @@ async function updateQuotationDraftHandler(event: H3Event, businessType: Quotati
           operatorName: sessionName(session),
         }
       }
-      businessResult = apiSuccess({ id: quotationId, status, statusLabel: statusLabel(status) }, action === 'save' ? '报价单草稿已保存' : '报价单已提交初审')
+      businessResult = apiSuccess({ id: quotationId, status, statusLabel: statusLabel(status, businessType) }, action === 'save' ? '报价单草稿已保存' : '报价单已提交初审')
       return businessResult
     },
     '报价单草稿保存失败',
     async () => {
       if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
-      await runQuotationNotify('initial', notifyTarget, businessResult)
+      await runQuotationNotify(firstNotifyStage(businessType), notifyTarget, businessResult)
     },
   )
 }
@@ -1022,7 +1099,7 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
   const targetId = idPart ? Number(Buffer.from(idPart.data).toString('utf8').trim()) : 0
   if (targetId !== 0 && (!Number.isSafeInteger(targetId) || targetId <= 0)) return apiError('报价单ID不符合规范')
   const isDraft = action === 'save'
-  const initialStatus: QuotationStatus = isDraft ? 'DRAFT' : 'PENDING_INITIAL'
+  const initialStatus: QuotationStatus = isDraft ? 'DRAFT' : firstPendingStatus(businessType)
   const requestKey = requestId(event, requestPart ? Buffer.from(requestPart.data).toString('utf8') : '')
   if (!file?.data?.length) return apiError('请选择报价单文件')
   if (file.data.length > 20 * 1024 * 1024) return apiError('报价单文件不能超过20MB')
@@ -1115,7 +1192,7 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
             }
           }
           businessResult = apiSuccess(
-            { id: targetId, quoteNo: number, status: initialStatus, statusLabel: statusLabel(initialStatus) },
+            { id: targetId, quoteNo: number, status: initialStatus, statusLabel: statusLabel(initialStatus, businessType) },
             isDraft ? '报价单草稿已保存' : '报价单已上传，等待初审',
           )
           return businessResult
@@ -1155,7 +1232,7 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
             operatorName: sessionName(session),
           }
         }
-        businessResult = apiSuccess({ id: quotationId, quoteNo: number, status: initialStatus, statusLabel: statusLabel(initialStatus) }, isDraft ? '报价单草稿已保存' : '报价单已上传，等待初审')
+        businessResult = apiSuccess({ id: quotationId, quoteNo: number, status: initialStatus, statusLabel: statusLabel(initialStatus, businessType) }, isDraft ? '报价单草稿已保存' : '报价单已上传，等待初审')
         return businessResult
       } catch (error) {
         await rm(saved.target, { force: true }).catch(() => undefined)
@@ -1165,7 +1242,7 @@ async function uploadQuotationHandler(event: H3Event, businessType: QuotationBus
     '报价单上传失败',
     async () => {
       if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
-      await runQuotationNotify('initial', notifyTarget, businessResult)
+      await runQuotationNotify(firstNotifyStage(businessType), notifyTarget, businessResult)
     },
   )
 }
@@ -1206,9 +1283,10 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
   if (!Number.isSafeInteger(quotationId) || quotationId <= 0) writeFail('报价单ID不符合规范')
   const stage = text(body.stage) as QuotationReviewStage
   const action = text(body.action) as 'approve' | 'return' | 'undo'
-  if (!['initial', 'second', 'final'].includes(stage)) writeFail('审核阶段不符合规范')
+  const allowedStages: QuotationReviewStage[] = businessType === 'FOREIGN' ? ['pre', 'initial', 'second', 'final'] : ['initial', 'second', 'final']
+  if (!allowedStages.includes(stage)) writeFail('审核阶段不符合规范')
   if (!['approve', 'return', 'undo'].includes(action)) writeFail('审核动作不符合规范')
-  // 初审 / 二审 / 终审任一可用环节都能「通过」或「退回」；不论在哪一级退回，都退回给业务员
+  // 任一可用环节都能「通过」或「退回」；不论在哪一级退回，都退回给业务员
   const comment = text(body.comment)
   if (action === 'return' && !comment) writeFail('退回时必须填写意见')
   if (comment.length > 2000) writeFail('审核意见不能超过2000个字符')
@@ -1217,6 +1295,7 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
   if (action === 'return' && priceChanges.length) writeFail('退回时不能保存改价')
   if (action === 'undo' && priceChanges.length) writeFail('撤销审核不能同时改价')
   const permission = {
+    pre: permissions.preReview,
     initial: permissions.initialReview,
     second: permissions.secondReview,
     final: permissions.finalReview,
@@ -1244,26 +1323,33 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
         if (!capabilities.canUndoReview || capabilities.undoReviewStage !== stage) writeFail('只能撤销自己最近一次通过，且下一级尚未处理的审核', 409)
         const [history] = await connection.query<RowDataPacket[]>(mysqlQueryOptions('SELECT id, action, operator_id, snapshot_json FROM tk_quotation_revision WHERE quotation_id = ? ORDER BY id DESC LIMIT 2'), [quotationId])
         // 初审通过的旧内贸单留痕为 APPROVE_INITIAL_TO_FINAL，撤销时同样接受
-        const expectedActions = stage === 'initial' ? ['APPROVE_INITIAL', 'APPROVE_INITIAL_TO_FINAL'] : [`APPROVE_${stage.toUpperCase()}`]
+        const expectedActions = stage === 'pre'
+          ? ['APPROVE_PRE_REVIEW']
+          : stage === 'initial'
+            ? ['APPROVE_INITIAL', 'APPROVE_INITIAL_TO_FINAL']
+            : [`APPROVE_${stage.toUpperCase()}`]
         if (history.length !== 2 || !expectedActions.includes(history[0].action) || Number(history[0].operator_id) !== session.userId) writeFail('审批记录已变化，不能撤销', 409)
         const previous = JSON.parse(history[1].snapshot_json)
-        const nextStatus = stage === 'initial' ? 'PENDING_INITIAL' : stage === 'second' ? 'PENDING_SECOND' : 'PENDING_FINAL'
+        const nextStatus = stage === 'pre' ? 'PENDING_PRE_REVIEW' : stage === 'initial' ? 'PENDING_INITIAL' : stage === 'second' ? 'PENDING_SECOND' : 'PENDING_FINAL'
         if (previous.header?.status !== nextStatus || !Array.isArray(previous.lines) || previous.lines.length !== quotation.lines.length || quotation.lines.some(line => !previous.lines.some(old => Number(old.id) === Number(line.id)))) writeFail('审核前快照不完整，不能撤销', 409)
         for (const line of previous.lines) {
           await connection.execute(mysqlQueryOptions('UPDATE tk_quotation_line SET initial_price_rmb = ?, initial_price_usd = ?, final_price_rmb = ?, final_price_usd = ? WHERE id = ? AND quotation_id = ?'), [line.initialPriceRmb ?? null, line.initialPriceUsd ?? null, line.finalPriceRmb ?? null, line.finalPriceUsd ?? null, line.id, quotationId])
         }
         await connection.execute(mysqlQueryOptions(`UPDATE tk_quotation SET status = ?, ${stage}_reviewer_id = NULL, ${stage}_reviewer_name = '', ${stage}_review_time = NULL, ${stage}_comment = '', update_time = NOW() WHERE id = ?`), [nextStatus, quotationId])
-        await insertRevision(connection, quotationId, stage.toUpperCase(), `UNDO_${stage.toUpperCase()}`, comment || '撤销误点通过', session, businessType)
-        return apiSuccess({ id: quotationId, status: nextStatus, statusLabel: statusLabel(nextStatus) }, '已撤销通过，恢复待审核')
+        const undoAction = stage === 'pre' ? 'UNDO_PRE_REVIEW' : `UNDO_${stage.toUpperCase()}`
+        await insertRevision(connection, quotationId, stage.toUpperCase(), undoAction, comment || '撤销误点通过', session, businessType)
+        return apiSuccess({ id: quotationId, status: nextStatus, statusLabel: statusLabel(nextStatus, businessType) }, '已撤销通过，恢复待审核')
       }
       const currentStatus = String(quotation.header.status)
-      // 审核只在对应环节的「待审」状态可用；「已退回」状态待业务员重新提交（重新从初审开始）
-      const allowed = stage === 'initial'
-        ? currentStatus === 'PENDING_INITIAL'
-        : stage === 'second'
-          ? currentStatus === 'PENDING_SECOND'
-          : currentStatus === 'PENDING_FINAL'
-      if (!allowed) writeFail(`当前状态为“${statusLabel(currentStatus)}”，不能执行此审核动作`, 409)
+      // 审核只在对应环节的「待审」状态可用；「已退回」状态待业务员重新提交（重新从第一关开始）
+      const allowed = stage === 'pre'
+        ? currentStatus === 'PENDING_PRE_REVIEW'
+        : stage === 'initial'
+          ? currentStatus === 'PENDING_INITIAL'
+          : stage === 'second'
+            ? currentStatus === 'PENDING_SECOND'
+            : currentStatus === 'PENDING_FINAL'
+      if (!allowed) writeFail(`当前状态为“${statusLabel(currentStatus, businessType)}”，不能执行此审核动作`, 409)
 
       const linesById = new Map(quotation.lines.map((line) => [Number(line.id), line]))
       const changedIds = new Set<number>()
@@ -1277,7 +1363,7 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
         const rate = Number(line.rate)
         if (businessType === 'FOREIGN' && (!Number.isFinite(rate) || rate <= 0)) writeFail(`第${line.line_no}行汇率无效，不能改价`)
         const usd = businessType === 'FOREIGN' ? Math.round((rmb / rate + Number.EPSILON) * 100) / 100 : null
-        const target = stage === 'initial' ? 'initial' : 'final'
+        const target = (stage === 'pre' || stage === 'initial') ? 'initial' : 'final'
         await connection.execute(mysqlQueryOptions(`
           UPDATE tk_quotation_line SET ${target}_price_rmb = ?, ${target}_price_usd = ?
           WHERE id = ? AND quotation_id = ?
@@ -1285,6 +1371,7 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
       }
 
       const reviewerFields: Record<QuotationReviewStage, { id: string; name: string; time: string; comment: string }> = {
+        pre: { id: 'pre_reviewer_id', name: 'pre_reviewer_name', time: 'pre_review_time', comment: 'pre_comment' },
         initial: { id: 'initial_reviewer_id', name: 'initial_reviewer_name', time: 'initial_review_time', comment: 'initial_comment' },
         second: { id: 'second_reviewer_id', name: 'second_reviewer_name', time: 'second_review_time', comment: 'second_comment' },
         final: { id: 'final_reviewer_id', name: 'final_reviewer_name', time: 'final_review_time', comment: 'final_comment' },
@@ -1293,9 +1380,12 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
       let nextStatus: QuotationStatus
       let actionCode: string
       if (action === 'return') {
-        // 任何环节退回都落「已退回」：单据回到业务员手里，业务员重新提交时从初审重跑一遍
+        // 任何环节退回都落「已退回」：单据回到业务员手里，业务员重新提交时从第一关重跑一遍
         nextStatus = 'RETURNED'
-        actionCode = ({ initial: 'RETURN_BY_INITIAL', second: 'RETURN_BY_SECOND', final: 'RETURN_BY_FINAL' } as Record<QuotationReviewStage, string>)[stage]
+        actionCode = ({ pre: 'RETURN_BY_PRE_REVIEW', initial: 'RETURN_BY_INITIAL', second: 'RETURN_BY_SECOND', final: 'RETURN_BY_FINAL' } as Record<QuotationReviewStage, string>)[stage]
+      } else if (stage === 'pre') {
+        nextStatus = 'PENDING_INITIAL'
+        actionCode = 'APPROVE_PRE_REVIEW'
       } else if (stage === 'initial') {
         nextStatus = 'PENDING_SECOND'
         actionCode = 'APPROVE_INITIAL'
@@ -1344,12 +1434,12 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
           salespersonName: quotation.header.salesperson_name,
           lineCount: quotation.lines.length,
           operatorName: operator,
-          stageLabel: REVIEW_STAGE_LABELS[stage],
+          stageLabel: reviewStageLabel(stage, businessType),
           comment,
         }
       } else if (stage !== 'final') {
         // 通过往前推进才提醒下一环节（终审通过是终态，不再提醒）
-        notifyStage = stage === 'initial' ? 'second' : 'final'
+        notifyStage = stage === 'pre' ? 'initial' : stage === 'initial' ? 'second' : 'final'
         notifyTarget = {
           businessType,
           quotationId,
@@ -1375,8 +1465,8 @@ async function reviewQuotationHandler(event: H3Event, businessType: QuotationBus
       }
 
       businessResult = apiSuccess(
-        { id: quotationId, status: nextStatus, statusLabel: statusLabel(nextStatus) },
-        action === 'return' ? `已退回业务员（${REVIEW_STAGE_LABELS[stage]}退回）` : '审核已保存',
+        { id: quotationId, status: nextStatus, statusLabel: statusLabel(nextStatus, businessType) },
+        action === 'return' ? `已退回业务员（${reviewStageLabel(stage, businessType)}退回）` : '审核已保存',
       )
       return businessResult
     },
@@ -1404,7 +1494,17 @@ async function approvedQuotation(event: H3Event, id: number, permission: string,
 }
 
 export function quotationTemplatePath(fileName = '外贸销售报价单模板.xlsx'): string | null {
+  const configuredDir = String(process.env.NUXT_QUOTATION_TEMPLATE_DIR || process.env.QUOTATION_TEMPLATE_DIR || '').trim()
+  const configuredCandidates = configuredDir
+    ? isAbsolute(configuredDir)
+      ? [resolve(configuredDir, fileName)]
+      : [
+          resolve(process.cwd(), configuredDir, fileName),
+          resolve(process.cwd(), '..', configuredDir, fileName),
+        ]
+    : []
   const candidates = [
+    ...configuredCandidates,
     resolve(process.cwd(), 'server/templates', fileName),
     resolve(process.cwd(), '../server/templates', fileName),
   ]
@@ -1522,6 +1622,21 @@ function ensureWorksheetRow(sheet: any, row: number, detailStartRow = 6) {
 export const QUOTATION_TEMPLATE_WEB_LINE = '网址：https://example.com\nWebsite: https://example.com'
 const QUOTATION_TEMPLATE_WEBSITE = 'https://example.com'
 
+function configuredQuotationWebsite(): string {
+  return String(process.env.NUXT_QUOTATION_COMPANY_WEBSITE || process.env.QUOTATION_COMPANY_WEBSITE || '').trim()
+}
+
+function quotationTemplateWebLine(): string {
+  const website = configuredQuotationWebsite()
+  return website ? `网址：${website}\nWebsite: ${website}` : QUOTATION_TEMPLATE_WEB_LINE
+}
+
+function hasNonEmptyTemplateCell(sheetXml: string, address: string): boolean {
+  const cellXml = new RegExp(`<c\\b[^>]*\\br="${address}"[^>]*>[\\s\\S]*?<\\/c>`, 'u').exec(sheetXml)?.[0] || ''
+  if (!cellXml) return false
+  return /<v>[^<]+<\/v>|<t(?:\s[^>]*)?>[^<]+<\/t>/u.test(cellXml)
+}
+
 /** 空白模板中未填写的贸易条款默认值。 */
 const QUOTATION_DEFAULT_DELIVERY_TERMS = 'EXW Dongguan'
 
@@ -1598,45 +1713,73 @@ export function populateQuotationWorkbook(workbook: any, header: any, rawLines: 
   const sheet = workbook.Sheets[sheetName] || workbook.Sheets[workbook.SheetNames[0]]
   if (!sheet) throw new Error('报价单工作表不存在')
 
-  const isCurrent16Col = Boolean(sheet['P6'] && !sheet['Q6'] && !sheet['U6'])
-  const isCurrent15Col = Boolean(sheet['O6'] && !sheet['P6'] && !sheet['U6'])
+  const isCompact16Col = Boolean(sheet['P5'] && !sheet['Q5'] && !sheet['U5'] && /s\/n|序号/iu.test(String(sheet['A5']?.v || '')))
+  const isCurrent16Col = isCompact16Col || Boolean(sheet['P6'] && !sheet['Q6'] && !sheet['U6'])
+  const isCurrent15Col = !isCompact16Col && Boolean(sheet['O6'] && !sheet['P6'] && !sheet['U6'])
   const isShortTemplate = isCurrent16Col || isCurrent15Col
     || Boolean((sheet['O8'] && !sheet['P8'] && !sheet['U8']) || (sheet['O9'] && !sheet['P9'] && !sheet['U9']))
 
   if (isShortTemplate) {
     // 新模板为 16 列；15 列历史模板仍按旧列位兼容。
-    const detailStartRow = isCurrent16Col || isCurrent15Col
-      ? 7
-      : (sheet['A9']?.v === 1 || typeof sheet['A9']?.v === 'number')
-          ? 9
-          : (sheet['A10']?.v === 1 || typeof sheet['A10']?.v === 'number') ? 10 : 11
+    const detailStartRow = isCompact16Col
+      ? 6
+      : isCurrent16Col || isCurrent15Col
+        ? 7
+        : (sheet['A9']?.v === 1 || typeof sheet['A9']?.v === 'number')
+            ? 9
+            : (sheet['A10']?.v === 1 || typeof sheet['A10']?.v === 'number') ? 10 : 11
     const headerRow = detailStartRow === 7 ? 3 : detailStartRow === 9 ? 5 : 6
     const termsRow = headerRow + 1
     const contactRow = headerRow + 2
-    setWorkbookValue(sheet, isCurrent16Col || isCurrent15Col ? 'I2' : 'A4', isCurrent16Col || isCurrent15Col ? QUOTATION_TEMPLATE_WEBSITE : QUOTATION_TEMPLATE_WEB_LINE)
-    setWorkbookValue(sheet, `B${headerRow}`, header.customer_name || '')
-    setWorkbookValue(sheet, `E${headerRow}`, header.end_user || '')
-    setWorkbookValue(sheet, `H${headerRow}`, header.country || '中国')
-    setWorkbookValue(sheet, `K${headerRow}`, header.customer_style || '终端')
-    setWorkbookPrice(sheet, `M${headerRow}`, header.rate ?? 6.7000, '0.0000')
-    setWorkbookValue(sheet, `O${headerRow}`, formatDate(header.quote_date) || '')
-
-    const termFields = buildQuotationTemplateTermFields(header)
-    setWorkbookValue(sheet, `C${termsRow}`, termFields.deliveryTerms)
-    setWorkbookValue(sheet, `H${termsRow}`, termFields.validity)
-    const hasCity = /city|城市/i.test(String(sheet[`I${termsRow}`]?.v || ''))
-    if (hasCity) setWorkbookValue(sheet, `J${termsRow}`, header.city || '')
-    setWorkbookValue(sheet, `${hasCity ? 'M' : 'K'}${termsRow}`, termFields.paymentTerm)
-
-    const contactFields = quotationHeaderValues(header)
-    if (sheet[`B${contactRow}`] !== undefined || sheet[`D${contactRow}`] !== undefined) {
-      setWorkbookValue(sheet, `B${contactRow}`, contactFields.contact)
-      setWorkbookValue(sheet, `E${contactRow}`, contactFields.email)
-      setWorkbookValue(sheet, `H${contactRow}`, contactFields.phone)
-      setWorkbookValue(sheet, `K${contactRow}`, contactFields.phone)
-      setWorkbookValue(sheet, `N${contactRow}`, contactFields.phone)
+    const configuredWebsite = configuredQuotationWebsite()
+    if (isCurrent16Col || isCurrent15Col) {
+      if (configuredWebsite || !String(sheet['I2']?.v ?? '').trim()) {
+        setWorkbookValue(sheet, 'I2', configuredWebsite || QUOTATION_TEMPLATE_WEBSITE)
+      }
     } else {
-      setWorkbookValue(sheet, `A${contactRow}`, buildQuotationContactLine(header))
+      setWorkbookValue(sheet, 'A4', quotationTemplateWebLine())
+    }
+    const termFields = buildQuotationTemplateTermFields(header)
+    const contactFields = quotationHeaderValues(header)
+    if (isCompact16Col) {
+      setWorkbookValue(sheet, 'A4', header.customer_name || '')
+      setWorkbookValue(sheet, 'B4', header.end_user || '')
+      setWorkbookValue(sheet, 'C4', header.country || '中国')
+      setWorkbookValue(sheet, 'D4', header.city || '')
+      setWorkbookValue(sheet, 'E4', header.customer_style || '终端')
+      setWorkbookPrice(sheet, 'F4', header.rate ?? 6.7000, '0.0000')
+      setWorkbookValue(sheet, 'G4', formatDate(header.quote_date) || '')
+      setWorkbookValue(sheet, 'H4', termFields.deliveryTerms)
+      setWorkbookValue(sheet, 'I4', termFields.validity)
+      setWorkbookValue(sheet, 'J4', termFields.paymentTerm)
+      setWorkbookValue(sheet, 'L4', contactFields.contact)
+      setWorkbookValue(sheet, 'M4', contactFields.email)
+      setWorkbookValue(sheet, 'N4', contactFields.phone)
+      setWorkbookValue(sheet, 'O4', contactFields.phone)
+      setWorkbookValue(sheet, 'P4', contactFields.phone)
+    } else {
+      setWorkbookValue(sheet, `B${headerRow}`, header.customer_name || '')
+      setWorkbookValue(sheet, `E${headerRow}`, header.end_user || '')
+      setWorkbookValue(sheet, `H${headerRow}`, header.country || '中国')
+      setWorkbookValue(sheet, `K${headerRow}`, header.customer_style || '终端')
+      setWorkbookPrice(sheet, `M${headerRow}`, header.rate ?? 6.7000, '0.0000')
+      setWorkbookValue(sheet, `O${headerRow}`, formatDate(header.quote_date) || '')
+
+      setWorkbookValue(sheet, `C${termsRow}`, termFields.deliveryTerms)
+      setWorkbookValue(sheet, `H${termsRow}`, termFields.validity)
+      const hasCity = /city|城市/i.test(String(sheet[`I${termsRow}`]?.v || ''))
+      if (hasCity) setWorkbookValue(sheet, `J${termsRow}`, header.city || '')
+      setWorkbookValue(sheet, `${hasCity ? 'M' : 'K'}${termsRow}`, termFields.paymentTerm)
+
+      if (sheet[`B${contactRow}`] !== undefined || sheet[`D${contactRow}`] !== undefined) {
+        setWorkbookValue(sheet, `B${contactRow}`, contactFields.contact)
+        setWorkbookValue(sheet, `E${contactRow}`, contactFields.email)
+        setWorkbookValue(sheet, `H${contactRow}`, contactFields.phone)
+        setWorkbookValue(sheet, `K${contactRow}`, contactFields.phone)
+        setWorkbookValue(sheet, `N${contactRow}`, contactFields.phone)
+      } else {
+        setWorkbookValue(sheet, `A${contactRow}`, buildQuotationContactLine(header))
+      }
     }
 
     const lines = rawLines.map(mapLineRow)
@@ -1687,7 +1830,7 @@ export function populateQuotationWorkbook(workbook: any, header: any, rawLines: 
   }
 
   // 存量 21 列旧模板回填
-  setWorkbookValue(sheet, 'A4', QUOTATION_TEMPLATE_WEB_LINE)
+  setWorkbookValue(sheet, 'A4', quotationTemplateWebLine())
   setWorkbookValue(sheet, 'A6', buildQuotationTermsLine(header))
 
   const detailStartRow = 9
@@ -2013,8 +2156,10 @@ export function buildQuotationTemplateWorkbook(templateBuffer: Uint8Array, heade
   const encoder = new TextEncoder()
   let sheetXml = decoder.decode(sheetBytes)
 
-  const isCurrent16Col = sheetXml.includes('r="P6"') && !sheetXml.includes('r="Q6"') && !sheetXml.includes('r="U6"')
-  const isCurrent15Col = sheetXml.includes('r="O6"') && !sheetXml.includes('r="P6"') && !sheetXml.includes('r="U6"')
+  const isCompact16Col = sheetXml.includes('r="P5"') && !sheetXml.includes('r="Q5"') && !sheetXml.includes('r="U5"')
+    && /<c\b[^>]*\br="A5"[^>]*>[\s\S]*?(?:S\/N|序号)[\s\S]*?<\/c>/iu.test(sheetXml)
+  const isCurrent16Col = isCompact16Col || (sheetXml.includes('r="P6"') && !sheetXml.includes('r="Q6"') && !sheetXml.includes('r="U6"'))
+  const isCurrent15Col = !isCompact16Col && sheetXml.includes('r="O6"') && !sheetXml.includes('r="P6"') && !sheetXml.includes('r="U6"')
   const isShortTemplate = isCurrent16Col || isCurrent15Col
     || (sheetXml.includes('r="O8"') && !sheetXml.includes('r="P8"') && !sheetXml.includes('r="U8"'))
     || (sheetXml.includes('r="O9"') && !sheetXml.includes('r="P9"') && !sheetXml.includes('r="U9"'))
@@ -2023,46 +2168,74 @@ export function buildQuotationTemplateWorkbook(templateBuffer: Uint8Array, heade
     const mappedLines = rawLines.map((rawLine) => isCurrent16Col
       ? quotationExportValues16Col(header, rawLine)
       : quotationExportValues15Col(header, rawLine))
-    const detailStartRow = isCurrent16Col || isCurrent15Col ? 7 : sheetXml.includes('IF(J9') ? 9 : sheetXml.includes('IF(J10') ? 10 : 11
+    const detailStartRow = isCompact16Col
+      ? 6
+      : isCurrent16Col || isCurrent15Col ? 7 : sheetXml.includes('IF(J9') ? 9 : sheetXml.includes('IF(J10') ? 10 : 11
     const headerRow = detailStartRow === 7 ? 3 : detailStartRow === 9 ? 5 : 6
     const termsRow = headerRow + 1
     const contactRow = headerRow + 2
+    const rateCellRef = isCompact16Col ? '$F$4' : `$M$${headerRow}`
     const lastDetailRow = options.blank ? detailStartRow + 4 : mappedLines.reduce((maxRow, item) => Math.max(maxRow, detailStartRow + item.line.lineNo - 1), detailStartRow - 1)
     sheetXml = ensureTemplateDetailRows(sheetXml, lastDetailRow, detailStartRow, isCurrent16Col ? 'P' : 'O')
 
-    // 单头公共字段按模板布局写入；当前模板将客户信息、条款、联系人依次放在第 3–5 行。
-    sheetXml = templateStringValue(sheetXml, isCurrent16Col || isCurrent15Col ? 'I2' : 'A4', isCurrent16Col || isCurrent15Col ? QUOTATION_TEMPLATE_WEBSITE : QUOTATION_TEMPLATE_WEB_LINE)
-    sheetXml = templateStringValue(sheetXml, `B${headerRow}`, header.customer_name || '')
-    sheetXml = templateStringValue(sheetXml, `E${headerRow}`, header.end_user || '')
-    sheetXml = templateStringValue(
-      sheetXml,
-      `H${headerRow}`,
-      isCurrent16Col || isCurrent15Col
-        ? quotationOptionDisplayLabel('country', header.country || '中国')
-        : header.country || '中国',
-    )
-    sheetXml = templateStringValue(sheetXml, `K${headerRow}`, header.customer_style || '终端')
-    sheetXml = templateNumberValue(sheetXml, `M${headerRow}`, header.rate ?? 6.7000)
-    sheetXml = templateStringValue(sheetXml, `O${headerRow}`, formatDate(header.quote_date) || '')
-
-    // 商务条款写入三个可选字段，联系人行保留业务员姓名与完整联系方式。
-    const termFields = buildQuotationTemplateTermFields(header, options)
-    sheetXml = templateStringValue(sheetXml, `C${termsRow}`, termFields.deliveryTerms)
-    sheetXml = templateStringValue(sheetXml, `H${termsRow}`, termFields.validity)
-    const cityLabelCell = new RegExp(`<c\\b[^>]*\\br="I${termsRow}"[^>]*>[\\s\\S]*?</c>`).exec(sheetXml)?.[0] || ''
-    const hasCity = /城市|City/.test(cityLabelCell)
-    if (hasCity) sheetXml = templateStringValue(sheetXml, `J${termsRow}`, options.blank ? '' : header.city || '')
-    sheetXml = templateStringValue(sheetXml, `${hasCity ? 'M' : 'K'}${termsRow}`, termFields.paymentTerm)
-
-    const contactFields = quotationHeaderValues(header, options)
-    if (sheetXml.includes(`r="B${contactRow}"`)) {
-      sheetXml = templateStringValue(sheetXml, `B${contactRow}`, contactFields.contact)
-      sheetXml = templateStringValue(sheetXml, `E${contactRow}`, contactFields.email)
-      sheetXml = templateStringValue(sheetXml, `H${contactRow}`, contactFields.phone)
-      sheetXml = templateStringValue(sheetXml, `K${contactRow}`, contactFields.phone)
-      sheetXml = templateStringValue(sheetXml, `N${contactRow}`, contactFields.phone)
+    // 单头公共字段按模板布局写入；紧凑版单头值集中在第 4 行，历史版依次放在第 3–5 行。
+    const configuredWebsite = configuredQuotationWebsite()
+    if (isCurrent16Col || isCurrent15Col) {
+      if (configuredWebsite || !hasNonEmptyTemplateCell(sheetXml, 'I2')) {
+        sheetXml = templateStringValue(sheetXml, 'I2', configuredWebsite || QUOTATION_TEMPLATE_WEBSITE)
+      }
     } else {
-      sheetXml = templateStringValue(sheetXml, `A${contactRow}`, buildQuotationContactLine(header, options))
+      sheetXml = templateStringValue(sheetXml, 'A4', quotationTemplateWebLine())
+    }
+    const termFields = buildQuotationTemplateTermFields(header, options)
+    const contactFields = quotationHeaderValues(header, options)
+    if (isCompact16Col) {
+      sheetXml = templateStringValue(sheetXml, 'A4', header.customer_name || '')
+      sheetXml = templateStringValue(sheetXml, 'B4', header.end_user || '')
+      sheetXml = templateStringValue(sheetXml, 'C4', quotationOptionDisplayLabel('country', header.country || '中国'))
+      sheetXml = templateStringValue(sheetXml, 'D4', options.blank ? '' : header.city || '')
+      sheetXml = templateStringValue(sheetXml, 'E4', header.customer_style || '终端')
+      sheetXml = templateNumberValue(sheetXml, 'F4', header.rate ?? 6.7000)
+      sheetXml = templateStringValue(sheetXml, 'G4', formatDate(header.quote_date) || '')
+      sheetXml = templateStringValue(sheetXml, 'H4', termFields.deliveryTerms)
+      sheetXml = templateStringValue(sheetXml, 'I4', termFields.validity)
+      sheetXml = templateStringValue(sheetXml, 'J4', termFields.paymentTerm)
+      sheetXml = templateStringValue(sheetXml, 'L4', contactFields.contact)
+      sheetXml = templateStringValue(sheetXml, 'M4', contactFields.email)
+      sheetXml = templateStringValue(sheetXml, 'N4', contactFields.phone)
+      sheetXml = templateStringValue(sheetXml, 'O4', contactFields.phone)
+      sheetXml = templateStringValue(sheetXml, 'P4', contactFields.phone)
+    } else {
+      sheetXml = templateStringValue(sheetXml, `B${headerRow}`, header.customer_name || '')
+      sheetXml = templateStringValue(sheetXml, `E${headerRow}`, header.end_user || '')
+      sheetXml = templateStringValue(
+        sheetXml,
+        `H${headerRow}`,
+        isCurrent16Col || isCurrent15Col
+          ? quotationOptionDisplayLabel('country', header.country || '中国')
+          : header.country || '中国',
+      )
+      sheetXml = templateStringValue(sheetXml, `K${headerRow}`, header.customer_style || '终端')
+      sheetXml = templateNumberValue(sheetXml, `M${headerRow}`, header.rate ?? 6.7000)
+      sheetXml = templateStringValue(sheetXml, `O${headerRow}`, formatDate(header.quote_date) || '')
+
+      // 商务条款写入三个可选字段，联系人行保留业务员姓名与完整联系方式。
+      sheetXml = templateStringValue(sheetXml, `C${termsRow}`, termFields.deliveryTerms)
+      sheetXml = templateStringValue(sheetXml, `H${termsRow}`, termFields.validity)
+      const cityLabelCell = new RegExp(`<c\\b[^>]*\\br="I${termsRow}"[^>]*>[\\s\\S]*?</c>`).exec(sheetXml)?.[0] || ''
+      const hasCity = /城市|City/.test(cityLabelCell)
+      if (hasCity) sheetXml = templateStringValue(sheetXml, `J${termsRow}`, options.blank ? '' : header.city || '')
+      sheetXml = templateStringValue(sheetXml, `${hasCity ? 'M' : 'K'}${termsRow}`, termFields.paymentTerm)
+
+      if (sheetXml.includes(`r="B${contactRow}"`)) {
+        sheetXml = templateStringValue(sheetXml, `B${contactRow}`, contactFields.contact)
+        sheetXml = templateStringValue(sheetXml, `E${contactRow}`, contactFields.email)
+        sheetXml = templateStringValue(sheetXml, `H${contactRow}`, contactFields.phone)
+        sheetXml = templateStringValue(sheetXml, `K${contactRow}`, contactFields.phone)
+        sheetXml = templateStringValue(sheetXml, `N${contactRow}`, contactFields.phone)
+      } else {
+        sheetXml = templateStringValue(sheetXml, `A${contactRow}`, buildQuotationContactLine(header, options))
+      }
     }
 
     sheetXml = editTemplateDetailRows(sheetXml, mappedLines, item => detailStartRow + item.line.lineNo - 1, (rowXml, item, row) => {
@@ -2074,7 +2247,7 @@ export function buildQuotationTemplateWorkbook(templateBuffer: Uint8Array, heade
           } else if (index === 11) {
             rowXml = item.values[4] == null
               ? templateNumberValue(rowXml, address, null)
-              : templateFormulaValue(rowXml, address, `IF(E${row}="","",IFERROR(E${row}/$M$${headerRow},""))`, value)
+              : templateFormulaValue(rowXml, address, `IF(E${row}="","",IFERROR(E${row}/${rateCellRef},""))`, value)
           } else if (index === 12) {
             rowXml = item.values[11] == null
               ? templateNumberValue(rowXml, address, null)
@@ -2124,7 +2297,7 @@ export function buildQuotationTemplateWorkbook(templateBuffer: Uint8Array, heade
   const lastDetailRow = mappedLines.reduce((maxRow, item) => Math.max(maxRow, detailStartRow + item.line.lineNo - 1), detailStartRow - 1)
   sheetXml = ensureTemplateDetailRows(sheetXml, lastDetailRow, detailStartRow, 'U')
 
-  sheetXml = templateStringValue(sheetXml, 'A4', QUOTATION_TEMPLATE_WEB_LINE)
+  sheetXml = templateStringValue(sheetXml, 'A4', quotationTemplateWebLine())
   sheetXml = templateStringValue(sheetXml, 'A6', buildQuotationTermsLine(header, options))
 
   sheetXml = editTemplateDetailRows(sheetXml, mappedLines, item => detailStartRow + item.line.lineNo - 1, (rowXml, item, row) => {
@@ -2309,7 +2482,7 @@ export async function downloadQuotation(event: H3Event, businessType: QuotationB
 }
 
 function isAnalysisStatus(value: string) {
-  return ['ALL', 'DRAFT', 'PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL', 'RETURNED', 'RETURNED_TO_INITIAL', 'RETURNED_TO_SECOND', 'APPROVED'].includes(value)
+  return ['ALL', 'DRAFT', 'PENDING_PRE_REVIEW', 'PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL', 'RETURNED', 'RETURNED_TO_INITIAL', 'RETURNED_TO_SECOND', 'APPROVED'].includes(value)
 }
 
 interface AnalysisFilters {
@@ -2421,7 +2594,7 @@ async function queryAnalysisRows(pool: Pool, filters: AnalysisFilters, session: 
     customerName: row.customer_name || '',
     salespersonName: row.salesperson_name || '',
     status: row.status || 'APPROVED',
-    statusLabel: statusLabel(row.status || 'APPROVED'),
+    statusLabel: statusLabel(row.status || 'APPROVED', businessType),
     lineNo: Number(row.line_no),
     quoteTo: row.quote_to || '',
     endUser: row.end_user || '',
@@ -2513,7 +2686,7 @@ async function submitQuotationDraftHandler(event: H3Event, businessType: Quotati
       }
       const currentStatus = String(quotation.header.status)
       if (!['DRAFT', 'RETURNED'].includes(currentStatus)) {
-        writeFail(`当前状态为“${statusLabel(currentStatus)}”，不能重复提交`, 409)
+        writeFail(`当前状态为“${statusLabel(currentStatus, businessType)}”，不能重复提交`, 409)
       }
       if (!quotation.lines.length) {
         writeFail('报价单没有物料明细，不能提交', 400)
@@ -2528,9 +2701,10 @@ async function submitQuotationDraftHandler(event: H3Event, businessType: Quotati
         )
       }
 
+      const nextStatus = firstPendingStatus(businessType)
       await connection.execute(
-        mysqlQueryOptions("UPDATE tk_quotation SET status = 'PENDING_INITIAL', update_time = NOW() WHERE id = ? AND status IN ('DRAFT', 'RETURNED')"),
-        [quotationId],
+        mysqlQueryOptions("UPDATE tk_quotation SET status = ?, update_time = NOW() WHERE id = ? AND status IN ('DRAFT', 'RETURNED')"),
+        [nextStatus, quotationId],
       )
       await insertRevision(connection, quotationId, 'SALES', 'SUBMIT_INITIAL', currentStatus === 'RETURNED' ? '退回后重新提交初审' : '草稿提交初审', session, businessType)
       notifyTarget = {
@@ -2542,13 +2716,13 @@ async function submitQuotationDraftHandler(event: H3Event, businessType: Quotati
         lineCount: quotation.lines.length,
         operatorName: sessionName(session),
       }
-      businessResult = apiSuccess({ id: quotationId, quoteNo: quotation.header.quote_no, status: 'PENDING_INITIAL', statusLabel: statusLabel('PENDING_INITIAL') }, '报价单已提交初审')
+      businessResult = apiSuccess({ id: quotationId, quoteNo: quotation.header.quote_no, status: nextStatus, statusLabel: statusLabel(nextStatus, businessType) }, '报价单已提交初审')
       return businessResult
     },
     '提交初审失败',
     async () => {
       if (businessType === 'FOREIGN') invalidateEndUserConflictIndex()
-      await runQuotationNotify('initial', notifyTarget, businessResult)
+      await runQuotationNotify(firstNotifyStage(businessType), notifyTarget, businessResult)
     },
   )
 }
@@ -2571,16 +2745,17 @@ async function withdrawQuotationHandler(event: H3Event, businessType: QuotationB
       if (Number(quotation.header.salesperson_id) !== session.userId && session.userId !== 1) {
         writeFail('只能撤回自己创建的报价单', 403)
       }
-      if (String(quotation.header.status) !== 'PENDING_INITIAL') {
+      const withdrawableStatus = firstPendingStatus(businessType)
+      if (String(quotation.header.status) !== withdrawableStatus) {
         writeFail('只有待初审状态的报价单可以撤回', 409)
       }
 
       await connection.execute(
-        mysqlQueryOptions("UPDATE tk_quotation SET status = 'DRAFT', update_time = NOW() WHERE id = ? AND status = 'PENDING_INITIAL'"),
-        [quotationId],
+        mysqlQueryOptions("UPDATE tk_quotation SET status = 'DRAFT', update_time = NOW() WHERE id = ? AND status = ?"),
+        [quotationId, withdrawableStatus],
       )
       await insertRevision(connection, quotationId, 'SALES', 'WITHDRAW_TO_DRAFT', '业务员撤回初审', session, businessType)
-      return apiSuccess({ id: quotationId, quoteNo: quotation.header.quote_no, status: 'DRAFT', statusLabel: statusLabel('DRAFT') }, '报价单已成功撤回为草稿')
+      return apiSuccess({ id: quotationId, quoteNo: quotation.header.quote_no, status: 'DRAFT', statusLabel: statusLabel('DRAFT', businessType) }, '报价单已成功撤回为草稿')
     },
     '撤回报价单失败',
     async () => {

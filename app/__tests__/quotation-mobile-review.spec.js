@@ -367,18 +367,23 @@ describe('报价单移动端审核', () => {
     await pageState.openRecord({ id: 5 })
     await flushPromises()
 
-    // 初审人看到的是「开始初审」这一颗大按钮
-    expect(pageState.phonePrimaryAction.label).toBe('开始初审')
+    // 外贸四级下：PENDING_INITIAL 为二审，看到「开始二审」主按钮
+    expect(pageState.phonePrimaryAction.label).toBe('开始二审')
     expect(pageState.phonePrimaryAction.color).toBe('primary')
     const html = wrapper.html()
-    expect(html).toContain('开始初审')
-    // 撤回是业务员动作，不在初审人手机上直接摆出来；关闭交给弹窗右上角的 ×
+    expect(html).toContain('开始二审')
+    // 撤回是业务员动作，不在审核人手机上直接摆出来；关闭交给弹窗右上角的 ×
     // （用 >撤回为草稿< 判定：注释里出现同名字样不算，Vue dev 会把注释渲染进 html）
     expect(html).not.toContain('>撤回为草稿<')
     expect(pageState.phoneDetailMenuItems).toEqual([])
 
+    // 外贸第一关（初审）：显示「开始初审」
+    pageState.detail = { ...pageState.detail, status: 'PENDING_PRE_REVIEW', canPreReview: true, canInitialReview: false }
+    await flushPromises()
+    expect(pageState.phonePrimaryAction.label).toBe('开始初审')
+
     // 已通过 + 有下载权限：下载收进菜单
-    pageState.detail = { ...pageState.detail, status: 'APPROVED', canInitialReview: false, canDownload: true, canEditDraft: false }
+    pageState.detail = { ...pageState.detail, status: 'APPROVED', canPreReview: false, canInitialReview: false, canDownload: true, canEditDraft: false }
     await flushPromises()
     expect(pageState.phonePrimaryAction).toBe(null)
     expect(pageState.phoneDetailMenuItems.map((item) => item.label)).toEqual(['下载已审核 Excel'])

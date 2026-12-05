@@ -9,7 +9,7 @@ import { notifyQuotationStage, type QuotationNotifyStage, type QuotationNotifyTa
 type BusinessType = 'FOREIGN' | 'DOMESTIC'
 type Source = 'manual' | 'morning'
 const STAGES: Record<string, QuotationNotifyStage> = {
-  PENDING_INITIAL: 'initial', PENDING_SECOND: 'second', PENDING_FINAL: 'final',
+  PENDING_PRE_REVIEW: 'pre', PENDING_INITIAL: 'initial', PENDING_SECOND: 'second', PENDING_FINAL: 'final',
 }
 export const REMINDER_ENABLED_KEY = 'tk.quotation.reminder.enabled'
 
@@ -109,7 +109,7 @@ export async function runQuotationMorningReminders(now = new Date()) {
   if (String(settings[0]?.config_value) !== '1') return { skipped: true }
   const [pending] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
     SELECT id, business_type, status FROM tk_quotation
-    WHERE status IN ('PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL') AND business_type IN ('FOREIGN', 'DOMESTIC')
+    WHERE status IN ('PENDING_PRE_REVIEW', 'PENDING_INITIAL', 'PENDING_SECOND', 'PENDING_FINAL') AND business_type IN ('FOREIGN', 'DOMESTIC')
   `))
   let sent = 0
   let failed = 0

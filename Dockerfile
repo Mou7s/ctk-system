@@ -3,8 +3,10 @@ FROM oven/bun:1.4.4-debian AS builder
 WORKDIR /app
 
 # 依赖清单与 bunfig.toml（含 linker = "hoisted"，Nuxt/Vite 解析必需）
+ENV NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 COPY package.json bun.lock bunfig.toml ./
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --ignore-scripts --registry=https://registry.npmmirror.com && \
+    node node_modules/vue-demi/scripts/postinstall.js 2>/dev/null || true
 
 # 复制构建所需源码与资源
 COPY nuxt.config.ts app.config.ts patch.cjs .env.production ./

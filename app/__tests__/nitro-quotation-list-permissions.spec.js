@@ -77,14 +77,35 @@ describe('Nitro quotation list row permissions', () => {
   })
 
   it('本人待初审的行带 canWithdraw=true，他人行带 false', async () => {
+    state.rows = [
+      quotationRow({ status: 'PENDING_PRE_REVIEW' }),
+      quotationRow({ id: 6, salesperson_id: 218, salesperson_name: '销售甲', status: 'PENDING_PRE_REVIEW' }),
+    ]
+    state.pool.query.mockReset()
+    state.pool.query
+      .mockResolvedValueOnce([[{ total: 2 }], []])
+      .mockResolvedValueOnce([state.rows, []])
     const response = await listQuotations({})
 
     expect(response).toMatchObject({ code: 200, msg: '查询成功' })
     expect(response.rows).toHaveLength(2)
-    expect(response.rows[0]).toMatchObject({ id: 22, salespersonId: 224, status: 'PENDING_INITIAL', canWithdraw: true })
+    expect(response.rows[0]).toMatchObject({ id: 22, salespersonId: 224, status: 'PENDING_PRE_REVIEW', statusLabel: '待初审', canWithdraw: true })
     expect(response.rows[1]).toMatchObject({ id: 6, salespersonId: 218, canWithdraw: false })
     expect(response.rows[0].canRemind).toBe(true)
     expect(response.rows[1].canRemind).toBe(false)
+  })
+
+  it('外贸初审权限可查看全部报价单并对 PENDING_PRE_REVIEW 返回 canPreReview=true', async () => {
+    state.authenticated.session.permissions = ['tk_custom:quotation:list', 'tk_custom:quotation:preReview']
+    state.rows = [quotationRow({ id: 30, salesperson_id: 218, status: 'PENDING_PRE_REVIEW' })]
+    state.pool.query.mockReset()
+    state.pool.query
+      .mockResolvedValueOnce([[{ total: 1 }], []])
+      .mockResolvedValueOnce([state.rows, []])
+    const response = await listQuotations({})
+
+    expect(response.code).toBe(200)
+    expect(response.rows[0]).toMatchObject({ id: 30, status: 'PENDING_PRE_REVIEW', statusLabel: '待初审', canPreReview: true })
   })
 
   it.each(['DOMESTIC', 'FOREIGN'])('迁移前的数据库仍可读取%s报价单', async (businessType) => {

@@ -104,11 +104,13 @@ describe('Nitro quotation review notifications (WeCom)', () => {
       { config_key: 'wx.work.corpId', config_value: 'corp-test' },
       { config_key: 'wx.work.corpSecret', config_value: 'secret-test' },
       { config_key: 'wx.work.agentId', config_value: '1000025' },
+      { config_key: 'tk.quotation.notify.preReviewer', config_value: 'reviewer_pre' },
       { config_key: 'tk.quotation.notify.initialReviewer', config_value: 'reviewer_init' },
       { config_key: 'tk.quotation.notify.secondReviewer', config_value: 'reviewer_second' },
       { config_key: 'tk.quotation.notify.finalReviewer', config_value: 'reviewer_final' },
     ]
     state.wxRows = [
+      { userid: 'reviewer_pre', name: '外贸初审人A' },
       { userid: 'reviewer_second', name: '二审人A' },
       { userid: 'reviewer_final', name: '终审人A' },
       { userid: 'reviewer_init', name: '初审人A' },
@@ -190,37 +192,51 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     expect(messageSends()).toHaveLength(0)
   })
 
-  it('notifies the initial reviewer when a draft is submitted for initial review', async () => {
+  it('notifies the pre reviewer when a foreign draft is submitted for initial review', async () => {
     state.params = { id: '10' }
     const response = await submitQuotationDraft({})
 
-    expect(response).toMatchObject({ code: 200, msg: '报价单已提交初审' })
+    expect(response).toMatchObject({ code: 200, msg: '报价单已提交初审', data: { status: 'PENDING_PRE_REVIEW', statusLabel: '待初审' } })
     const sends = messageSends()
     expect(sends).toHaveLength(1)
-    expect(sends[0].touser).toBe('reviewer_init')
+    expect(sends[0].touser).toBe('reviewer_pre')
     expect(sends[0].msgtype).toBe('markdown')
     expect(sends[0].markdown.content).toContain('【报价单待初审】')
     expect(sends[0].markdown.content).toContain('单号：Q20260915-001')
     expect(sends[0].markdown.content).toContain('客户：客户A')
     expect(sends[0].markdown.content).toContain('明细：1 行')
+    expect(response.data.notify).toMatchObject({ status: 'sent', stage: 'pre' })
+  })
+
+  it('notifies the initial (second-stage) reviewer after the foreign pre review passes', async () => {
+    state.header.status = 'PENDING_PRE_REVIEW'
+    state.body = { id: 10, stage: 'pre', action: 'approve', comment: '初审通过' }
+    const response = await reviewQuotation({})
+
+    expect(response).toMatchObject({ code: 200, data: { status: 'PENDING_INITIAL', statusLabel: '待二审' } })
+    const sends = messageSends()
+    expect(sends).toHaveLength(1)
+    expect(sends[0].touser).toBe('reviewer_init')
+    expect(sends[0].markdown.content).toContain('【报价单待二审】')
+    expect(sends[0].markdown.content).toContain('初审：张三（初审通过）')
     expect(response.data.notify).toMatchObject({ status: 'sent', stage: 'initial' })
   })
 
-  it('notifies the second reviewer after the initial review passes', async () => {
+  it('notifies the third reviewer after the second review (initial stage) passes', async () => {
     state.header.status = 'PENDING_INITIAL'
     state.body = { id: 10, stage: 'initial', action: 'approve', comment: '价格已核' }
     const response = await reviewQuotation({})
 
-    expect(response).toMatchObject({ code: 200, data: { status: 'PENDING_SECOND', statusLabel: '待二审' } })
+    expect(response).toMatchObject({ code: 200, data: { status: 'PENDING_SECOND', statusLabel: '待三审' } })
     const sends = messageSends()
     expect(sends).toHaveLength(1)
     expect(sends[0].touser).toBe('reviewer_second')
-    expect(sends[0].markdown.content).toContain('【报价单待二审】')
-    expect(sends[0].markdown.content).toContain('初审：张三（初审通过）')
+    expect(sends[0].markdown.content).toContain('【报价单待三审】')
+    expect(sends[0].markdown.content).toContain('二审：张三（二审通过）')
     expect(response.data.notify).toMatchObject({ status: 'sent', stage: 'second' })
   })
 
-  it('初审通过后外贸二审配置多个接收人时同时向两人发送提醒', async () => {
+  it('二审通过后外贸三审配置多个接收人时同时向两人发送提醒', async () => {
     state.header.status = 'PENDING_INITIAL'
     state.body = { id: 10, stage: 'initial', action: 'approve', comment: '价格已核' }
     state.configRows = state.configRows
@@ -233,7 +249,7 @@ describe('Nitro quotation review notifications (WeCom)', () => {
 
     const response = await reviewQuotation({})
 
-    expect(response).toMatchObject({ code: 200, data: { status: 'PENDING_SECOND', statusLabel: '待二审' } })
+    expect(response).toMatchObject({ code: 200, data: { status: 'PENDING_SECOND', statusLabel: '待三审' } })
     const sends = messageSends()
     expect(sends).toHaveLength(2)
     expect(sends.map((s) => s.touser)).toEqual(['reviewer_second', 'reviewer_second_b'])
@@ -297,9 +313,9 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     expect(await reviewDomesticQuotation({})).toMatchObject({ code: 200, data: { status: 'PENDING_FINAL' } })
   })
 
-  it('notifies the final reviewer after the second review passes', async () => {
+  it('notifies the final reviewer after the third review (second stage) passes', async () => {
     state.header.status = 'PENDING_SECOND'
-    state.body = { id: 10, stage: 'second', action: 'approve', comment: '二审确认' }
+    state.body = { id: 10, stage: 'second', action: 'approve', comment: '三审确认' }
     const response = await reviewQuotation({})
 
     expect(response).toMatchObject({ code: 200, data: { status: 'PENDING_FINAL', statusLabel: '待终审' } })
@@ -307,7 +323,7 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     expect(sends).toHaveLength(1)
     expect(sends[0].touser).toBe('reviewer_final')
     expect(sends[0].markdown.content).toContain('【报价单待终审】')
-    expect(sends[0].markdown.content).toContain('二审：张三（二审通过）')
+    expect(sends[0].markdown.content).toContain('三审：张三（三审通过）')
     expect(response.data.notify).toMatchObject({ status: 'sent', stage: 'final' })
   })
 
@@ -331,8 +347,8 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     const { buildQuotationNotifyMessage } = await import('../../server/utils/quotation-notify.ts')
     const message = buildQuotationNotifyMessage('second', { quotationId: 10, quoteNo: 'Q1', reminder })
     expect(message).toContain(reminder === 'manual' ? '申请人催审批' : '上班待审提醒')
-    expect(message).toContain('待二审')
-    expect(message).not.toContain('初审通过')
+    expect(message).toContain('待三审')
+    expect(message).not.toContain('二审通过')
     expect(message).toContain('/tk_custom/quotation')
   })
 
@@ -348,9 +364,9 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     expect(message).not.toContain('https://')
   })
 
-  it('允许初审退回：单据落「已退回」并通知经手人', async () => {
-    state.header.status = 'PENDING_INITIAL'
-    state.body = { id: 10, stage: 'initial', action: 'return', comment: '客户名称写错了' }
+  it('允许外贸初审退回：单据落「已退回」并通知经手人', async () => {
+    state.header.status = 'PENDING_PRE_REVIEW'
+    state.body = { id: 10, stage: 'pre', action: 'return', comment: '客户名称写错了' }
     const response = await reviewQuotation({})
 
     expect(response).toMatchObject({ code: 200, msg: '已退回业务员（初审退回）', data: { status: 'RETURNED', statusLabel: '已退回' } })
@@ -361,18 +377,36 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     expect(sends[0].markdown.content).toContain('退回人：张三')
     expect(sends[0].markdown.content).toContain('客户名称写错了')
     expect(response.data.notify).toMatchObject({ status: 'sent', stage: 'return' })
-    // 状态写入「已退回」，留痕落在初审人字段
+    const update = state.connection.execute.mock.calls
+      .find(([options]) => String(options?.sql || '').includes('pre_reviewer_id = ?'))
+    expect(update?.[1][0]).toBe('RETURNED')
+  })
+
+  it('允许外贸二审（initial）退回：单据落「已退回」并通知经手人', async () => {
+    state.header.status = 'PENDING_INITIAL'
+    state.body = { id: 10, stage: 'initial', action: 'return', comment: '客户名称写错了' }
+    const response = await reviewQuotation({})
+
+    expect(response).toMatchObject({ code: 200, msg: '已退回业务员（二审退回）', data: { status: 'RETURNED', statusLabel: '已退回' } })
+    const sends = messageSends()
+    expect(sends.map((item) => item.touser)).toEqual(['reviewer_second'])
+    expect(sends[0].markdown.content).toContain('【外贸报价单已退回】')
+    expect(sends[0].markdown.content).toContain('退回环节：二审')
+    expect(sends[0].markdown.content).toContain('退回人：张三')
+    expect(sends[0].markdown.content).toContain('客户名称写错了')
+    expect(response.data.notify).toMatchObject({ status: 'sent', stage: 'return' })
+    // 状态写入「已退回」，留痕落在 initial_reviewer_id 字段
     const update = state.connection.execute.mock.calls
       .find(([options]) => String(options?.sql || '').includes('initial_reviewer_id = ?'))
     expect(update?.[1][0]).toBe('RETURNED')
   })
 
-  it('允许二审退回，且不会改动价格（审核人只填意见）', async () => {
+  it('允许外贸三审（second）退回，且不会改动价格（审核人只填意见）', async () => {
     state.header.status = 'PENDING_SECOND'
     state.body = { id: 10, stage: 'second', action: 'return', comment: '价格偏高，请业务员重报', lines: [{ id: 1, priceRmb: 1, priceUsd: 1 }] }
     const response = await reviewQuotation({})
 
-    expect(response).toMatchObject({ code: 200, msg: '已退回业务员（二审退回）', data: { status: 'RETURNED', statusLabel: '已退回' } })
+    expect(response).toMatchObject({ code: 200, msg: '已退回业务员（三审退回）', data: { status: 'RETURNED', statusLabel: '已退回' } })
     const priceUpdate = state.connection.execute.mock.calls
       .find(([options]) => String(options?.sql || '').includes('tk_quotation_line SET'))
     expect(priceUpdate).toBeFalsy()
@@ -405,9 +439,9 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     state.header.status = 'RETURNED'
     const response = await submitQuotationDraft({})
 
-    expect(response).toMatchObject({ code: 200, msg: '报价单已提交初审', data: { status: 'PENDING_INITIAL', statusLabel: '待初审' } })
+    expect(response).toMatchObject({ code: 200, msg: '报价单已提交初审', data: { status: 'PENDING_PRE_REVIEW', statusLabel: '待初审' } })
     const statusUpdate = state.connection.execute.mock.calls
-      .filter(([options]) => String(options?.sql || '').includes("SET status = 'PENDING_INITIAL'"))
+      .filter(([options, params]) => String(options?.sql || '').includes('SET status = ?') && params?.[0] === 'PENDING_PRE_REVIEW')
     expect(statusUpdate).toHaveLength(1)
     const revision = state.connection.execute.mock.calls
       .find(([options]) => String(options?.sql || '').includes('INSERT INTO tk_quotation_revision'))
@@ -456,7 +490,7 @@ describe('Nitro quotation review notifications (WeCom)', () => {
     expect(response.data.notify.message).toContain('81013')
     // 事务仍已提交：单据状态更新语句执行过
     const statusUpdate = state.connection.execute.mock.calls
-      .find(([options]) => String(options?.sql || '').includes("SET status = 'PENDING_INITIAL'"))
+      .find(([options, params]) => String(options?.sql || '').includes('SET status = ?') && params?.[0] === 'PENDING_PRE_REVIEW')
     expect(statusUpdate).toBeTruthy()
   })
 
@@ -480,7 +514,7 @@ describe('Nitro quotation review notifications (WeCom)', () => {
 
     expect(result).toMatchObject({ status: 'sent', stage: 'second', recipients: ['reviewer_final'] })
     expect(messageSends()[0].touser).toBe('reviewer_final')
-    expect(messageSends()[0].markdown.content).toContain('【报价单待二审】')
+    expect(messageSends()[0].markdown.content).toContain('【报价单待三审】')
   })
 
   it('skips sending when the WeCom app credentials are missing', async () => {

@@ -148,11 +148,17 @@ const exporting = ref(false)
 const emptyQuery = () => ({ customer: '', ctkMpn: '', application: '', manufacturer: '', manufacturerMpn: '', country: '', status: 'APPROVED' })
 const query = reactive(emptyQuery())
 const advancedOpen = ref(false)
-const statusOptions = computed(() => [
-  { label: '已通过', value: 'APPROVED' }, { label: '全部状态', value: 'ALL' }, { label: '草稿', value: 'DRAFT' },
-  { label: '待初审', value: 'PENDING_INITIAL' }, { label: '待二审', value: 'PENDING_SECOND' },
-  { label: '待终审', value: 'PENDING_FINAL' }, { label: '已退回', value: 'RETURNED' },
-])
+const statusOptions = computed(() => domestic.value
+  ? [
+      { label: '已通过', value: 'APPROVED' }, { label: '全部状态', value: 'ALL' }, { label: '草稿', value: 'DRAFT' },
+      { label: '待初审', value: 'PENDING_INITIAL' }, { label: '待二审', value: 'PENDING_SECOND' },
+      { label: '待终审', value: 'PENDING_FINAL' }, { label: '已退回', value: 'RETURNED' },
+    ]
+  : [
+      { label: '已通过', value: 'APPROVED' }, { label: '全部状态', value: 'ALL' }, { label: '草稿', value: 'DRAFT' },
+      { label: '待初审', value: 'PENDING_PRE_REVIEW' }, { label: '待二审', value: 'PENDING_INITIAL' },
+      { label: '待三审', value: 'PENDING_SECOND' }, { label: '待终审', value: 'PENDING_FINAL' }, { label: '已退回', value: 'RETURNED' },
+    ])
 const appliedStatus = ref('APPROVED')
 const appliedStatusLabel = computed(() => statusOptions.value.find(option => option.value === appliedStatus.value)?.label || '已通过')
 const dateRange = ref([])

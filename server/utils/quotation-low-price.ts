@@ -84,7 +84,7 @@ export function checkQuotationLowPrices(event: H3Event, businessType: BusinessTy
     if (!Number.isSafeInteger(id) || id < 0 || lines.some(line => !line || typeof line !== 'object' || Array.isArray(line))) return apiError('报价比价参数不符合规范', 400)
     if (id) {
       const [headers] = await pool.query<RowDataPacket[]>(mysqlQueryOptions('SELECT salesperson_id, customer_name FROM tk_quotation WHERE id = ? AND business_type = ?'), [id, businessType])
-      const canReview = ['initialReview', 'secondReview', 'finalReview'].some(action => hasPermission(session, prefix + action))
+      const canReview = ['preReview', 'initialReview', 'secondReview', 'finalReview'].some(action => hasPermission(session, prefix + action))
       if (!headers[0] || (Number(headers[0].salesperson_id) !== session.userId && session.userId !== 1 && !canReview)) return apiError('没有权限查看此报价单', 403)
       salespersonId = Number(headers[0].salesperson_id)
       // Stored document ownership is authoritative; unsaved edits may change its customer.
