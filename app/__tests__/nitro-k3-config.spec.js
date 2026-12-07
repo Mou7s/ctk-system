@@ -48,6 +48,7 @@ describe("Nitro K3 configuration fallback", () => {
   it("loads only the Java-compatible K3 keys from sys_config", async () => {
     state.pool.query.mockResolvedValueOnce([[
       { config_key: "kingdee.serverUrl", config_value: "https://k3.test/K3Cloud" },
+      { config_key: "kingdee.serverUrl.fallback", config_value: "https://k3-fallback.test/K3Cloud" },
       { config_key: "kingdee.dCID", config_value: "AIS_TEST" },
       { config_key: "kingdee.lCID", config_value: "2052" },
       { config_key: "kingdee.userName", config_value: "reader" },
@@ -59,6 +60,7 @@ describe("Nitro K3 configuration fallback", () => {
     const { getNitroK3Config } = await import("../../server/utils/k3-config.ts");
     await expect(getNitroK3Config()).resolves.toMatchObject({
       k3BaseUrl: "https://k3.test/K3Cloud",
+      k3BaseUrlIntranet: "https://k3-fallback.test/K3Cloud",
       k3DbId: "AIS_TEST",
       k3Username: "reader",
       k3AppId: "app-id",

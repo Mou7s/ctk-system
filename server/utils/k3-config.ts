@@ -5,6 +5,7 @@ import { errorMessage } from './response'
 const configKeys = [
   'kingdee.serverUrl',
   'kingdee.serverUrlFallback',
+  'kingdee.serverUrl.fallback',
   'kingdee.dCID',
   'kingdee.lCID',
   'kingdee.userName',
@@ -38,7 +39,7 @@ async function loadFromDatabase(base: NitroServerConfig): Promise<NitroServerCon
   return {
     ...base,
     k3BaseUrl: base.k3BaseUrl || value('kingdee.serverUrl'),
-    k3BaseUrlIntranet: base.k3BaseUrlIntranet || value('kingdee.serverUrlFallback'),
+    k3BaseUrlIntranet: base.k3BaseUrlIntranet || value('kingdee.serverUrlFallback') || value('kingdee.serverUrl.fallback'),
     k3DbId: base.k3DbId || value('kingdee.dCID'),
     k3Username: base.k3Username || value('kingdee.userName'),
     k3AppId: base.k3AppId || value('kingdee.appId'),
