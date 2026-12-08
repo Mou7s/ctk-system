@@ -46,6 +46,11 @@ export default defineEventHandler(async (event) => {
       : 'all'
     const financeGroup = bodyText(body.financeGroup)
     const keyword = bodyText(body.keyword)
+    const rawSwapWeekend = body.swapWeekend
+    const swapWeekend =
+      rawSwapWeekend !== false
+      && bodyText(rawSwapWeekend).toLowerCase() !== '0'
+      && bodyText(rawSwapWeekend).toLowerCase() !== 'false'
 
     const report = await calculateWecomAttendanceReport(getMysqlPool(), {
       startDate,
@@ -53,6 +58,7 @@ export default defineEventHandler(async (event) => {
       scope,
       financeGroup,
       keyword,
+      swapWeekend,
     })
     const scopeName = scope === 'workshop' ? '车间' : scope === 'office' ? '办公室' : scope === 'guard' ? '保安' : '全厂'
     const fileName = `财务考勤核算_${scopeName}_${startDate}_${endDate}.xlsx`

@@ -39,6 +39,15 @@
             />
           </UFormField>
 
+          <UFormField label="时薪调周末">
+            <div class="flex h-8 items-center gap-2">
+              <USwitch v-model="filters.swapWeekend" @update:model-value="loadReport" />
+              <span class="text-xs text-slate-500 dark:text-slate-400">
+                {{ filters.swapWeekend ? '开启' : '关闭' }}
+              </span>
+            </div>
+          </UFormField>
+
           <div class="flex items-center gap-2">
             <UButton color="primary" icon="i-lucide-search" :loading="loading" @click="loadReport">查询核算</UButton>
             <UButton color="neutral" variant="outline" @click="resetFilters">本月重置</UButton>
@@ -154,9 +163,12 @@
                 </td>
                 <td class="border-b border-slate-100 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">{{ row.dept }}</td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <button type="button" class="cursor-pointer" title="点击编辑工号与财务分组" @click.stop="openEditProfile(row)">
+                  <button type="button" class="inline-flex cursor-pointer flex-wrap items-center justify-center gap-1" title="点击编辑工号与财务分组" @click.stop="openEditProfile(row)">
                     <UBadge :color="financeGroupBadgeColor(row.financeGroup)" variant="subtle" size="xs">
                       {{ row.financeGroup || '-' }}
+                    </UBadge>
+                    <UBadge v-if="row.isExempt" color="success" variant="subtle" size="xs">
+                      免打卡
                     </UBadge>
                   </button>
                 </td>
@@ -688,6 +700,15 @@
             <USelect v-model="editProfile.financeGroup" :items="financeGroupEditItems" class="w-full" />
           </UFormField>
 
+          <UFormField label="免打卡" hint="开启后自动按满勤核算，不计缺卡与旷工">
+            <div class="flex items-center gap-2 pt-1">
+              <USwitch v-model="editProfile.isExempt" />
+              <span class="text-xs text-slate-500 dark:text-slate-400">
+                {{ editProfile.isExempt ? '免打卡满勤' : '正常考勤打卡' }}
+              </span>
+            </div>
+          </UFormField>
+
           <UFormField label="备注">
             <UInput v-model="editProfile.remark" placeholder="可选，记录分组调整说明" class="w-full" />
           </UFormField>
@@ -734,6 +755,7 @@ const filters = reactive({
   scope: 'all',
   financeGroup: 'all',
   keyword: '',
+  swapWeekend: true,
 })
 
 const scopeItems = [
@@ -790,6 +812,7 @@ const editProfile = reactive({
   groupName: '',
   employeeCode: '',
   financeGroup: '__auto__',
+  isExempt: false,
   remark: '',
 })
 
@@ -962,6 +985,7 @@ function openEditProfile(row) {
   editProfile.groupName = row.groupName
   editProfile.employeeCode = row.employeeCode || ''
   editProfile.financeGroup = FINANCE_GROUPS.includes(row.financeGroup) ? row.financeGroup : '__auto__'
+  editProfile.isExempt = Boolean(row.isExempt)
   editProfile.remark = row.profileRemark || ''
   profileModalOpen.value = true
 }
@@ -978,6 +1002,7 @@ async function saveProfile() {
         employeeCode: editProfile.employeeCode,
         employeeName: editProfile.employeeName,
         financeGroup: editProfile.financeGroup === '__auto__' ? '' : editProfile.financeGroup,
+        isExempt: Boolean(editProfile.isExempt),
         remark: editProfile.remark,
       },
     })
@@ -1007,6 +1032,7 @@ async function loadReport() {
         scope: filters.scope,
         financeGroup: filters.financeGroup === 'all' ? '' : filters.financeGroup,
         keyword: filters.keyword,
+        swapWeekend: filters.swapWeekend ? '1' : '0',
       },
     })
     if (res?.code !== 200 || !res?.data) {
@@ -1025,7 +1051,12 @@ async function loadReport() {
 }
 
 function resetFilters() {
-  Object.assign(filters, defaultMonthRange(), { scope: 'all', financeGroup: 'all', keyword: '' })
+  Object.assign(filters, defaultMonthRange(), {
+    scope: 'all',
+    financeGroup: 'all',
+    keyword: '',
+    swapWeekend: true,
+  })
   loadReport()
 }
 
@@ -1042,6 +1073,7 @@ async function handleExport() {
         scope: filters.scope,
         financeGroup: filters.financeGroup === 'all' ? '' : filters.financeGroup,
         keyword: filters.keyword,
+        swapWeekend: filters.swapWeekend,
       },
       `财务考勤核算_${scopeLabel}_${filters.startDate}_${filters.endDate}.xlsx`,
     )

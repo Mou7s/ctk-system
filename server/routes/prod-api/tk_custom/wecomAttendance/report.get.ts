@@ -45,6 +45,8 @@ export default defineEventHandler(async (event) => {
       : 'all'
     const financeGroup = textParam(q.financeGroup)
     const keyword = textParam(q.keyword)
+    const rawSwapWeekend = textParam(q.swapWeekend).toLowerCase()
+    const swapWeekend = rawSwapWeekend !== '0' && rawSwapWeekend !== 'false'
 
     const report = await calculateWecomAttendanceReport(getMysqlPool(), {
       startDate,
@@ -52,6 +54,7 @@ export default defineEventHandler(async (event) => {
       scope,
       financeGroup,
       keyword,
+      swapWeekend,
     })
     return { code: 200, msg: '操作成功', data: report }
   } catch (error) {

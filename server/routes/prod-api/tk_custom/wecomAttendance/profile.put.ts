@@ -38,6 +38,12 @@ export default defineEventHandler(async (event) => {
       return apiError(`财务分组只能是：${FINANCE_GROUP_OPTIONS.join('、')}`, 400)
     }
 
+    const isExempt =
+      body.isExempt === true
+      || body.isExempt === 1
+      || bodyText(body.isExempt).toLowerCase() === 'true'
+      || bodyText(body.isExempt) === '1'
+
     const remark = bodyText(body.remark)
     if (remark.length > 255) {
       return apiError('备注最多 255 字', 400)
@@ -49,6 +55,7 @@ export default defineEventHandler(async (event) => {
       employeeCode,
       employeeName,
       financeGroup,
+      isExempt,
       remark: remark || null,
       updatedBy,
     })
@@ -57,6 +64,7 @@ export default defineEventHandler(async (event) => {
       userid,
       employeeCode,
       financeGroup,
+      isExempt,
       remark: remark || '',
     }, '保存员工财务档案成功')
   } catch (error) {
