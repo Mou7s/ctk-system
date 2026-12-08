@@ -10,8 +10,10 @@ import {
   clusterWorkshopShifts,
   countExpectedWorkdays,
   defaultFinanceGroupForWecomGroup,
+  detectTemporaryOffSaturdays,
   formatOfficeExceptions,
   formatSpItemDuration,
+  loadArchivedDepartedAttendance,
   reconcileKitchenCanteenLegacyRule,
   reconcileOfficeLegacySixPunchRule,
   reconcileOfficeNoonEarlyPunch,
@@ -1141,6 +1143,154 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
       expect(calls).toHaveLength(1)
       expect(calls[0].sql).toContain('is_exempt')
       expect(calls[0].params).toEqual(['test_exempt_user', '000001', '示例员工', '月薪', 1, '免打卡测试', 'admin'])
+    } finally {
+      globalThis.useRuntimeConfig = prevRuntimeConfig
+    }
+  })
+
+  it('auto-detects temporary off-Saturdays for office 6-day groups without triggering on normal Saturdays or weekdays', () => {
+    const satOff = '2026-12-05' // Saturday
+    const fri = '2026-12-04' // Friday
+    const satNormal = '2026-12-12' // Saturday
+    const makeupSat = '2026-10-10' // Makeup workday Saturday
+
+    const makeDay = (ymd, checkinCount, hasLeave = false) => ({
+      base_info: { date: ts(ymd, '00:00:00'), day_type: 0 },
+      summary_info: { checkin_count: checkinCount },
+      sp_items: hasLeave ? [{ type: 1, name: '事假', count: 1, duration: 28800, time_type: 1 }] : [],
+    })
+
+    const officeEmployees = [
+      { userid: 'u1', groupid: 22, isExempt: false },
+      { userid: 'u2', groupid: 22, isExempt: false },
+      { userid: 'u3', groupid: 24, isExempt: false },
+      { userid: 'u4', groupid: 24, isExempt: false },
+      { userid: 'u5', groupid: 28, isExempt: false },
+      { userid: 'u6', groupid: 26, isExempt: false }, // kitchen 7-day -> ignored
+      { userid: 'u7', groupid: 22, isExempt: true }, // exempt -> ignored
+    ]
+
+    const daydataByUser = new Map([
+      // satOff: 2/5 office 6-day staff have 0 punches & no leave (40% >= 25%) -> triggers!
+      // fri: 3/5 have 0 punches -> weekday, must NOT trigger!
+      // satNormal: 0/5 no-punch (u2 has leave approval) -> must NOT trigger!
+      // makeupSat: 4/5 have 0 punches -> makeup workday, must NOT trigger!
+      ['u1', [makeDay(satOff, 0), makeDay(fri, 0), makeDay(satNormal, 4), makeDay(makeupSat, 0)]],
+      ['u2', [makeDay(satOff, 0), makeDay(fri, 0), makeDay(satNormal, 0, true), makeDay(makeupSat, 0)]],
+      ['u3', [makeDay(satOff, 4), makeDay(fri, 0), makeDay(satNormal, 4), makeDay(makeupSat, 0)]],
+      ['u4', [makeDay(satOff, 4), makeDay(fri, 4), makeDay(satNormal, 4), makeDay(makeupSat, 0)]],
+      ['u5', [makeDay(satOff, 4), makeDay(fri, 4), makeDay(satNormal, 4), makeDay(makeupSat, 4)]],
+      ['u6', [makeDay(satOff, 0), makeDay(satNormal, 0)]],
+      ['u7', [makeDay(satOff, 0), makeDay(satNormal, 0)]],
+    ])
+
+    const detected = detectTemporaryOffSaturdays({
+      startDate: '2026-10-01',
+      endDate: '2026-12-31',
+      officeEmployees,
+      daydataByUser,
+    })
+
+    expect(detected.has(satOff)).toBe(true)
+    expect(detected.has(fri)).toBe(false)
+    expect(detected.has(satNormal)).toBe(false)
+    expect(detected.has(makeupSat)).toBe(false)
+  })
+
+  it('hydrates archived departed staff from archive tables and degrades gracefully when tables are missing', async () => {
+    const prevRuntimeConfig = globalThis.useRuntimeConfig
+    globalThis.useRuntimeConfig = () => ({})
+    try {
+      // 1. Missing table -> returns [] without throwing
+      const missingTablePool = {
+        query: async () => {
+          const err = new Error('Table does not exist')
+          err.code = 'ER_NO_SUCH_TABLE'
+          throw err
+        },
+      }
+      const empty = await loadArchivedDepartedAttendance(missingTablePool, {
+        startDate: '2026-12-01',
+        endDate: '2026-12-07',
+        excludeUserIds: new Set(['active_u1']),
+      })
+      expect(empty).toEqual([])
+
+      // 2. Populated archive tables -> excludes active users, hydrates departed user + punches
+      const punch1 = ts('2026-12-02', '07:55:00')
+      const punch2 = ts('2026-12-02', '20:05:00')
+      const archivePool = {
+        query: async (sqlOrOpts) => {
+          const sql = typeof sqlOrOpts === 'string' ? sqlOrOpts : sqlOrOpts.sql
+          if (sql.includes('tk_wecom_attendance_daily_archive')) {
+            return [[
+              {
+                userid: 'active_u1',
+                work_date: '2026-12-02',
+                groupid: 33,
+                group_name: '生产车间',
+                employee_name: '示例在职员工',
+                dept: '生产部',
+                daydata_json: JSON.stringify({ base_info: { acctid: 'active_u1', date: ts('2026-12-02', '00:00:00') } }),
+              },
+              {
+                userid: 'departed_u2',
+                work_date: '2026-12-02',
+                groupid: 33,
+                group_name: '生产车间',
+                employee_name: '示例离职员工',
+                dept: '生产部',
+                daydata_json: JSON.stringify({ base_info: { acctid: 'departed_u2', date: ts('2026-12-02', '00:00:00') } }),
+              },
+            ]]
+          }
+          return [[
+            {
+              userid: 'departed_u2',
+              checkin_time: punch1,
+              work_date: '2026-12-02',
+              checkin_type: '上班打卡',
+              exception_type: '',
+              sch_checkin_time: punch1,
+              notes: '考勤机自动同步',
+            },
+            {
+              userid: 'departed_u2',
+              checkin_time: punch2,
+              work_date: '2026-12-02',
+              checkin_type: '下班打卡',
+              exception_type: '',
+              sch_checkin_time: punch2,
+              notes: '考勤机自动同步',
+            },
+          ]]
+        },
+      }
+
+      const departed = await loadArchivedDepartedAttendance(archivePool, {
+        startDate: '2026-12-01',
+        endDate: '2026-12-07',
+        excludeUserIds: new Set(['active_u1']),
+      })
+      expect(departed).toHaveLength(1)
+      expect(departed[0].userid).toBe('departed_u2')
+      expect(departed[0].employeeName).toBe('示例离职员工')
+      expect(departed[0].daydata).toHaveLength(1)
+      expect(departed[0].wsPunches).toEqual([punch1, punch2])
+      expect(departed[0].officeRawByDate.get('2026-12-02')).toHaveLength(2)
+
+      // Departed hourly employee skips weekend swap (swapWeekend=false when isArchivedDeparted=true)
+      const noSwap = applyHourlyWeekendSwap({
+        financeGroup: '时薪',
+        shouldAttendDays: 21,
+        regularHours: 80,
+        weekdayOvertimeHours: 10,
+        weekendOvertimeHours: 11,
+        dayDivisor: 8,
+        swapWeekend: false,
+      })
+      expect(noSwap.weekendOvertimeHours).toBe(11)
+      expect(noSwap.swappedHours).toBe(0)
     } finally {
       globalThis.useRuntimeConfig = prevRuntimeConfig
     }

@@ -154,6 +154,7 @@ export type WecomAttendanceReport = {
 
 const WORKSHOP_GROUP_IDS = new Set([32, 33])
 const GUARD_GROUP_IDS = new Set([31])
+const OFFICE_SIX_DAY_GROUP_IDS = new Set([22, 23, 24, 28, 29])
 const KITCHEN_GROUP_ID = 26 // 厨房不加班（七天制）：08:00-18:00，每日标准工时 10h
 const CANTEEN_SUPPER_GROUP_ID = 27 // 食堂夜宵不加班（七天制）：08:00-18:00 + 22:00-23:30，每日标准工时 11.5h
 const LEGACY_SIX_PUNCH_EXEMPT_GROUP_IDS = new Set([22, 23, 28, 29]) // 11-17 切新组前受旧 6 卡(18:00/20:00)误伤的组
@@ -1845,6 +1846,175 @@ export function buildOfficeDayPunchDetails(params: {
   }
 }
 
+export type ArchivedDepartedEmployee = {
+  userid: string
+  groupid: number
+  groupName: string
+  employeeName: string
+  dept: string
+  daydata: any[]
+  wsPunches: number[]
+  officeRawByDate: Map<string, OfficeRawPunchItem[]>
+}
+
+export async function loadArchivedDepartedAttendance(
+  pool: Pool,
+  params: {
+    startDate: string
+    endDate: string
+    excludeUserIds: Set<string>
+  },
+): Promise<ArchivedDepartedEmployee[]> {
+  const { startDate, endDate, excludeUserIds } = params
+  let dailyRows: RowDataPacket[] = []
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      mysqlQueryOptions(`
+        SELECT userid, DATE_FORMAT(work_date, '%Y-%m-%d') AS work_date,
+               groupid, group_name, employee_name, dept, daydata_json
+        FROM tk_wecom_attendance_daily_archive
+        WHERE work_date BETWEEN ? AND ?
+        ORDER BY work_date ASC
+      `),
+      [startDate, endDate],
+    )
+    dailyRows = rows
+  } catch (error: any) {
+    if (error?.code === 'ER_NO_SUCH_TABLE') return []
+    throw error
+  }
+
+  const byUser = new Map<string, ArchivedDepartedEmployee>()
+  for (const row of dailyRows) {
+    const userid = String(row.userid || '').trim()
+    if (!userid || excludeUserIds.has(userid)) continue
+    const groupid = Number(row.groupid || 0)
+    if (groupid === DEFAULT_FALLBACK_GROUP_ID) continue
+
+    let item = byUser.get(userid)
+    if (!item) {
+      item = {
+        userid,
+        groupid,
+        groupName: String(row.group_name || '').trim() || `规则${groupid}`,
+        employeeName: String(row.employee_name || '').trim() || userid,
+        dept: String(row.dept || '').trim() || '默认部门',
+        daydata: [],
+        wsPunches: [],
+        officeRawByDate: new Map(),
+      }
+      byUser.set(userid, item)
+    } else {
+      if (groupid > 0) item.groupid = groupid
+      if (row.group_name) item.groupName = String(row.group_name).trim()
+      if (row.employee_name) item.employeeName = String(row.employee_name).trim()
+      if (row.dept) item.dept = String(row.dept).trim()
+    }
+
+    if (row.daydata_json) {
+      try {
+        const parsed = typeof row.daydata_json === 'string' ? JSON.parse(row.daydata_json) : row.daydata_json
+        if (parsed && typeof parsed === 'object') item.daydata.push(parsed)
+      } catch {
+        // 忽略单条损坏的归档 JSON
+      }
+    }
+  }
+
+  if (!byUser.size) return []
+
+  const departedIds = [...byUser.keys()]
+  const punchEndDate = unixToUtc8Parts(parseYmdToUtc8Start(endDate) + 86400).date
+  try {
+    const [punchRows] = await pool.query<RowDataPacket[]>(
+      mysqlQueryOptions(`
+        SELECT userid, checkin_time, DATE_FORMAT(work_date, '%Y-%m-%d') AS work_date,
+               checkin_type, exception_type, sch_checkin_time, notes
+        FROM tk_wecom_attendance_punch_archive
+        WHERE userid IN (?) AND work_date BETWEEN ? AND ?
+        ORDER BY checkin_time ASC
+      `),
+      [departedIds, startDate, punchEndDate],
+    )
+    for (const r of punchRows) {
+      const userid = String(r.userid || '').trim()
+      const item = byUser.get(userid)
+      if (!item) continue
+      const checkinTime = Number(r.checkin_time || 0)
+      const schCheckinTime = Number(r.sch_checkin_time || 0)
+      const exceptionType = String(r.exception_type || '').trim()
+      if (checkinTime > 0 && exceptionType !== '未打卡') {
+        item.wsPunches.push(checkinTime)
+      }
+      const refTs = schCheckinTime || checkinTime
+      const dt = refTs > 0 ? unixToUtc8Parts(refTs).date : String(r.work_date || '').trim()
+      if (dt) {
+        if (!item.officeRawByDate.has(dt)) item.officeRawByDate.set(dt, [])
+        item.officeRawByDate.get(dt)!.push({
+          checkin_type: String(r.checkin_type || '').trim(),
+          exception_type: exceptionType,
+          checkin_time: checkinTime,
+          sch_checkin_time: schCheckinTime,
+          notes: String(r.notes || '').trim(),
+        })
+      }
+    }
+  } catch (error: any) {
+    if (error?.code !== 'ER_NO_SUCH_TABLE') throw error
+  }
+
+  return [...byUser.values()]
+}
+
+/**
+ * 自动识别办公室六天制组（22/23/24/28/29）的「临时双休周六」：
+ * 若某周六（非法定节假日、非调休补班日）企微仍标 day_type=0，但办公室六天制人员中有 >=5 人
+ * 或 >=25%（样本>=4）全天 0 打卡且无请假审批，则自动判定该周六为临时双休，免除未打卡人员的误判旷工/异常。
+ */
+export function detectTemporaryOffSaturdays(params: {
+  startDate: string
+  endDate: string
+  officeEmployees: Array<{ userid: string; groupid: number; isExempt?: boolean }>
+  daydataByUser: Map<string, any[]>
+}): Set<string> {
+  const { startDate, endDate, officeEmployees, daydataByUser } = params
+  const stats = new Map<string, { total: number; noPunch: number }>()
+
+  for (const emp of officeEmployees) {
+    if (!OFFICE_SIX_DAY_GROUP_IDS.has(emp.groupid) || emp.isExempt) continue
+    const userDays = daydataByUser.get(emp.userid) || []
+    for (const d of userDays) {
+      const dTs = Number(d?.base_info?.date || 0)
+      if (!dTs) continue
+      const ymd = unixToUtc8Parts(dTs).date
+      if (ymd < startDate || ymd > endDate) continue
+      if (STATUTORY_HOLIDAYS.has(ymd) || MAKEUP_WORKDAYS.has(ymd)) continue
+      const [y, m, day] = ymd.split('-').map(Number)
+      const dow = new Date(Date.UTC(y!, m! - 1, day!)).getUTCDay()
+      if (dow !== 6) continue
+      if (Number(d?.base_info?.day_type ?? 0) !== 0) continue
+
+      const entry = stats.get(ymd) || { total: 0, noPunch: 0 }
+      entry.total += 1
+      const checkinCount = Number(d?.summary_info?.checkin_count || 0)
+      const spList = Array.isArray(d?.sp_items) ? d.sp_items : []
+      const hasAnySp = spList.some((sp: any) => Number(sp?.count || 0) > 0 || Number(sp?.duration || 0) > 0)
+      if (checkinCount === 0 && !hasAnySp) {
+        entry.noPunch += 1
+      }
+      stats.set(ymd, entry)
+    }
+  }
+
+  const offSaturdays = new Set<string>()
+  for (const [ymd, { total, noPunch }] of stats.entries()) {
+    if (noPunch >= 5 || (total >= 4 && noPunch / total >= 0.25)) {
+      offSaturdays.add(ymd)
+    }
+  }
+  return offSaturdays
+}
+
 export async function calculateWecomAttendanceReport(
   pool: Pool = getMysqlPool(),
   query: WecomAttendanceQuery,
@@ -1890,6 +2060,7 @@ export async function calculateWecomAttendanceReport(
     groupName: string
     financeGroup: string
     isExempt: boolean
+    isArchivedDeparted: boolean
     profileRemark: string
     calcMode: '车间工时' | '企微规则'
   }
@@ -1938,9 +2109,72 @@ export async function calculateWecomAttendanceReport(
         groupName: String(g.groupname || `规则${gid}`),
         financeGroup,
         isExempt,
+        isArchivedDeparted: false,
         profileRemark,
         calcMode: isWs ? '车间工时' : '企微规则',
       })
+    }
+  }
+
+  // Merge archived departed staff (resigned & deleted from WeCom) who have records in [startDate, endDate]
+  const archivedDeparted = await loadArchivedDepartedAttendance(pool, {
+    startDate,
+    endDate,
+    excludeUserIds: seenUids,
+  })
+  const daydataByUser = new Map<string, any[]>()
+  const wsPunchesByUser = new Map<string, number[]>()
+  const officeRawByUserDate = new Map<string, OfficeRawPunchItem[]>()
+
+  for (const dep of archivedDeparted) {
+    const gid = dep.groupid
+    const isWs = WORKSHOP_GROUP_IDS.has(gid)
+    const isGuard = GUARD_GROUP_IDS.has(gid)
+    if (scope === 'workshop' && !isWs) continue
+    if (scope === 'guard' && !isGuard) continue
+    if (scope === 'office' && (isWs || isGuard)) continue
+
+    const profile = profileMap.get(dep.userid)
+    const employeeCode = profile?.employeeCode || ''
+    const financeGroup = profile?.financeGroup || defaultFinanceGroupForWecomGroup(gid)
+    const isExempt = Boolean(profile?.isExempt)
+    const baseRemark = profile?.remark || ''
+    const profileRemark = baseRemark
+      ? (baseRemark.includes('离职归档') ? baseRemark : `${baseRemark}；离职归档`)
+      : '离职归档'
+    const empName = profile?.employeeName || dep.employeeName || dep.userid
+    const dept = dep.dept || '默认部门'
+
+    if (filterFinanceGroup && financeGroup !== filterFinanceGroup) continue
+    if (
+      keyword
+      && !empName.toLowerCase().includes(keyword)
+      && !dept.toLowerCase().includes(keyword)
+      && !dep.userid.toLowerCase().includes(keyword)
+      && !employeeCode.toLowerCase().includes(keyword)
+      && !financeGroup.toLowerCase().includes(keyword)
+    ) {
+      continue
+    }
+
+    seenUids.add(dep.userid)
+    targets.push({
+      userid: dep.userid,
+      employeeCode,
+      name: empName,
+      dept,
+      groupid: gid,
+      groupName: dep.groupName,
+      financeGroup,
+      isExempt,
+      isArchivedDeparted: true,
+      profileRemark,
+      calcMode: isWs ? '车间工时' : '企微规则',
+    })
+    daydataByUser.set(dep.userid, dep.daydata)
+    wsPunchesByUser.set(dep.userid, dep.wsPunches)
+    for (const [dt, list] of dep.officeRawByDate.entries()) {
+      officeRawByUserDate.set(`${dep.userid}|${dt}`, list)
     }
   }
 
@@ -1970,18 +2204,16 @@ export async function calculateWecomAttendanceReport(
   }
 
   const chunks = splitDateChunks(startDate, endDate, 30)
-  const allUids = targets.map((t) => t.userid)
-  const wsUids = targets
+  const liveTargets = targets.filter((t) => !t.isArchivedDeparted)
+  const allUids = liveTargets.map((t) => t.userid)
+  const wsUids = liveTargets
     .filter((t) => t.calcMode === '车间工时' || t.financeGroup === '保安' || GUARD_GROUP_IDS.has(t.groupid))
     .map((t) => t.userid)
-  const officeUids = targets
+  const officeUids = liveTargets
     .filter((t) => t.calcMode === '企微规则' && t.financeGroup !== '保安' && !GUARD_GROUP_IDS.has(t.groupid))
     .map((t) => t.userid)
 
-  // 2 & 3. Fetch WeCom daydata (ALL targets) & raw punches (Workshop + Office/Guard targets) in parallel
-  const daydataByUser = new Map<string, any[]>()
-  const wsPunchesByUser = new Map<string, number[]>()
-  const officeRawByUserDate = new Map<string, OfficeRawPunchItem[]>()
+  // 2 & 3. Fetch WeCom daydata (ALL live targets) & raw punches (Workshop + Office/Guard live targets) in parallel
 
   const tasks: Array<() => Promise<void>> = []
   for (const chunk of chunks) {
@@ -2071,6 +2303,12 @@ export async function calculateWecomAttendanceReport(
 
   const fiveDayCount = countExpectedWorkdays(startDate, endDate, 'five_day')
   const sixDayCount = countExpectedWorkdays(startDate, endDate, 'six_day')
+  const autoOffSaturdays = detectTemporaryOffSaturdays({
+    startDate,
+    endDate,
+    officeEmployees: targets,
+    daydataByUser,
+  })
 
   for (const emp of targets) {
     const userDays = daydataByUser.get(emp.userid) || []
@@ -2429,7 +2667,7 @@ export async function calculateWecomAttendanceReport(
         weekdayOvertimeHours: wkdayOtSum,
         weekendOvertimeHours: wkndOtSum,
         dayDivisor,
-        swapWeekend,
+        swapWeekend: swapWeekend && !emp.isArchivedDeparted,
       })
       regSum = swapped.regularHours
       wkdayOtSum = swapped.weekdayOvertimeHours
@@ -2736,6 +2974,47 @@ export async function calculateWecomAttendanceReport(
         const otDurationSec = Number(otInfo.ot_duration || 0)
         const isStatHoliday = STATUTORY_HOLIDAYS.has(ymd)
         const spDay = spByDate.get(ymd)
+
+        // 自动临时双休周六：办公室六天制组未打卡且无请假审批时，免除误判旷工/异常且不计入应出勤天
+        if (
+          OFFICE_SIX_DAY_GROUP_IDS.has(emp.groupid)
+          && autoOffSaturdays.has(ymd)
+          && dayType === 0
+          && !isStatHoliday
+          && checkinCount === 0
+          && !spDay
+        ) {
+          dailyDetails.push({
+            userid: emp.userid,
+            employeeCode: emp.employeeCode,
+            name: emp.name,
+            dept: emp.dept,
+            groupid: emp.groupid,
+            groupName: emp.groupName,
+            financeGroup: emp.financeGroup,
+            calcMode: emp.calcMode,
+            date: ymd,
+            shiftType: '双休(自动)',
+            punchCount: 0,
+            punchesText: '',
+            missingSlotsText: '',
+            allPunches: [],
+            rawHours: 0,
+            regularHours: 0,
+            weekdayOvertimeHours: 0,
+            weekendOvertimeHours: 0,
+            holidayOvertimeHours: 0,
+            overtimeHours: 0,
+            lateMinutes: 0,
+            earlyMinutes: 0,
+            absentDays: 0,
+            nightAllowance: 0,
+            nightAllowanceNote: '',
+            leaveText: '',
+            status: '双休(自动)',
+          })
+          continue
+        }
 
         const dayCalc = resolveOfficeDayCalculation({
           empGroupId: emp.groupid,
