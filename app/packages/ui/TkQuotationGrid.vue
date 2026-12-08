@@ -117,16 +117,45 @@
                       <UIcon name="i-lucide-undo-2" class="size-3 text-amber-600 dark:text-amber-400" />
                     </button>
                   </div>
-                  <TkQuotationHistoryPrices v-if="row.ctkMpn" :ctk-mpn="row.ctkMpn" />
+                  <TkQuotationHistoryPrices v-if="row.ctkMpn" :ctk-mpn="row.ctkMpn" :country="resolveHistoryCountry(row.country)" />
                 </div>
                 <div v-if="isPriceModified(row)" class="flex items-center justify-between text-[10px] leading-tight px-0.5">
                   <span class="text-muted truncate line-through" :title="`原始单价：¥${getBasePrice(row)}`">¥{{ getBasePrice(row) }}</span>
                   <span class="text-amber-600 dark:text-amber-400 font-medium scale-90 origin-right">已改动</span>
                 </div>
               </div>
-              <div v-else-if="readonly" class="truncate px-2 py-1 text-highlighted">
+              <div
+                v-else-if="readonly"
+                class="truncate px-2 py-1"
+                :class="col.prop === 'customerTargetPriceRmb' ? 'font-mono font-medium text-amber-600 dark:text-amber-400' : col.prop === 'prevFinalPriceRmb' ? 'font-mono text-muted' : 'text-highlighted'"
+              >
                 {{ formatReadonlyCell(col.prop, row) }}
               </div>
+
+              <!-- 议价参考列：上次终审价（只读） -->
+              <template v-else-if="col.prop === 'prevFinalPriceRmb'">
+                <div class="truncate px-2 py-1 font-mono text-xs text-muted bg-muted/20 rounded">
+                  {{ formatReadonlyCell('prevFinalPriceRmb', row) }}
+                </div>
+              </template>
+
+              <!-- 议价录入列：客户目标价（RMB/千只） -->
+              <template v-else-if="col.prop === 'customerTargetPriceRmb'">
+                <UInput
+                  :ref="el => setInputRef(el, rowIndex, colIndex)"
+                  :model-value="row.customerTargetPriceRmb ?? ''"
+                  size="xs"
+                  variant="none"
+                  type="number"
+                  step="0.01"
+                  :ui="{ base: '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none' }"
+                  class="w-full font-mono text-xs focus:bg-elevated hover:bg-muted/20 focus-visible:ring-1 focus-visible:ring-amber-500 rounded transition-all"
+                  placeholder="目标价"
+                  @update:model-value="val => handleCellUpdate(rowIndex, 'customerTargetPriceRmb', val)"
+                  @focus="handleCellFocus(rowIndex, colIndex)"
+                  @keydown.enter.prevent="handleEnterKey(rowIndex, colIndex)"
+                />
+              </template>
 
               <!-- ① 国家列：UInputMenu 全球国家/地区下拉与自动补全 -->
               <template v-else-if="col.prop === 'country'">
@@ -269,7 +298,7 @@
                     @blur="handlePriceBlur(rowIndex)"
                     @keydown.enter.prevent="handleEnterKey(rowIndex, colIndex)"
                   >
-                    <template v-if="hasHistoryPrices(row.ctkMpn)" #trailing>
+                    <template v-if="hasHistoryPrices(row.ctkMpn, row.country)" #trailing>
                       <UPopover
                         :open="isHistoryPopoverOpen(rowIndex)"
                         :content="{ align: 'end', sideOffset: 4 }"
@@ -292,13 +321,14 @@
                               <span class="font-medium text-highlighted flex items-center gap-1">
                                 <UIcon name="i-lucide-history" class="w-3.5 h-3.5 text-primary" />
                                 <span>同型号历史终审单价</span>
+                                <UBadge v-if="resolveHistoryCountry(row.country)" size="xs" color="neutral" variant="subtle" class="shrink-0">{{ resolveHistoryCountry(row.country) }}</UBadge>
                               </span>
                               <span class="text-[10px] text-muted font-mono truncate max-w-[140px]">{{ row.ctkMpn }}</span>
                             </div>
 
                             <div class="space-y-1 max-h-60 overflow-y-auto">
                               <div
-                                v-for="item in getRowHistoryPrices(row.ctkMpn)"
+                                v-for="item in getRowHistoryPrices(row.ctkMpn, row.country)"
                                 :key="item.lineId"
                                 class="flex items-center justify-between p-1.5 rounded hover:bg-muted/40 cursor-pointer group transition-colors"
                                 @click="applyHistoryPrice(rowIndex, colIndex, item.priceRmb)"
@@ -556,6 +586,10 @@ const props = defineProps({
   customerOptions: { type: Array, default: () => [] },
   // 外部传入的金蝶物料候选清单
   materialOptions: { type: Array, default: () => [] },
+  // 当前单据国家：用于按同国家过滤历史参考终审单价
+  country: { type: String, default: '' },
+  // 是否为二次/多轮议价单：展示「上次终审价(只读)」与「客户目标价」列
+  negotiation: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['update:lines', 'update:review-price', 'edit', 'before-paste', 'history', 'option-edit'])
@@ -579,41 +613,56 @@ const historyPricesLoading = ref(new Map())
 const activeHistoryPopoverRow = ref(null)
 const priceInputDraft = ref(null)
 
-async function fetchHistoryPrices(mpn) {
+function resolveHistoryCountry(rowCountry = '') {
+  return String(rowCountry || props.country || '').trim()
+}
+
+function historyPriceCacheKey(mpn, country = '') {
+  const mpnKey = String(mpn || '').trim().toUpperCase()
+  const countryKey = resolveHistoryCountry(country).toUpperCase()
+  return countryKey ? `${mpnKey}::${countryKey}` : mpnKey
+}
+
+async function fetchHistoryPrices(mpn, country = '') {
   const key = String(mpn || '').trim().toUpperCase()
   if (!key) return []
-  if (historyPricesCache.value.has(key)) {
-    return historyPricesCache.value.get(key)
+  const resolvedCountry = resolveHistoryCountry(country)
+  const cacheKey = historyPriceCacheKey(key, resolvedCountry)
+  if (historyPricesCache.value.has(cacheKey)) {
+    return historyPricesCache.value.get(cacheKey)
   }
-  if (historyPricesLoading.value.get(key)) {
+  if (historyPricesLoading.value.get(cacheKey)) {
     return []
   }
-  historyPricesLoading.value.set(key, true)
+  historyPricesLoading.value.set(cacheKey, true)
   try {
     const request = (await import('@/utils/request')).default
+    const params = resolvedCountry
+      ? { ctkMpn: key, country: resolvedCountry, limit: 5 }
+      : { ctkMpn: key, limit: 5 }
     const res = await request({
       url: '/tk_custom/quotation/history-prices',
       method: 'get',
-      params: { ctkMpn: key, limit: 5 },
+      params,
     })
     const rows = Array.isArray(res?.data) ? res.data : (Array.isArray(res?.rows) ? res.rows : [])
-    historyPricesCache.value.set(key, rows)
+    historyPricesCache.value.set(cacheKey, rows)
     return rows
   } catch {
-    historyPricesCache.value.set(key, [])
+    historyPricesCache.value.set(cacheKey, [])
     return []
   } finally {
-    historyPricesLoading.value.set(key, false)
+    historyPricesLoading.value.set(cacheKey, false)
   }
 }
 
-function getRowHistoryPrices(ctkMpn) {
-  const key = String(ctkMpn || '').trim().toUpperCase()
-  return historyPricesCache.value.get(key) || []
+function getRowHistoryPrices(ctkMpn, country = '') {
+  const cacheKey = historyPriceCacheKey(ctkMpn, country)
+  return historyPricesCache.value.get(cacheKey) || []
 }
 
-function hasHistoryPrices(ctkMpn) {
-  return getRowHistoryPrices(ctkMpn).length > 0
+function hasHistoryPrices(ctkMpn, country = '') {
+  return getRowHistoryPrices(ctkMpn, country).length > 0
 }
 
 function isHistoryPopoverOpen(rowIndex) {
@@ -647,7 +696,7 @@ function handlePriceFocus(rowIndex, colIndex) {
     value: String(currentRow.originalPriceRmb ?? ''),
   }
   if (currentRow.ctkMpn) {
-    void fetchHistoryPrices(currentRow.ctkMpn)
+    void fetchHistoryPrices(currentRow.ctkMpn, currentRow.country)
   }
 }
 
@@ -859,7 +908,13 @@ const rawColumns = computed(() => {
   const datasheet = { ...QUOTATION_GRID_DATASHEET_COLUMN, readonly: baseReadonly }
   const columns = [
     ...base,
-    priceColumn('originalPriceRmb', '单价(人民币/千只)', baseReadonly),
+    ...(props.negotiation
+      ? [
+          priceColumn('prevFinalPriceRmb', '上次终审价(RMB)', true),
+          priceColumn('customerTargetPriceRmb', '客户目标价(RMB)', baseReadonly),
+        ]
+      : []),
+    priceColumn('originalPriceRmb', props.negotiation ? '二次价格(人民币/千只)' : '单价(人民币/千只)', baseReadonly),
     priceColumn('usdKpcs', '千只单价(美元)', true),
     priceColumn('usdPc', '1只单价(美元)', true),
     priceColumn('leadTime', '交期', baseReadonly),
@@ -944,14 +999,14 @@ function toGridSource(lines) {
 }
 
 watch(
-  () => [props.lines, props.rate],
+  () => [props.lines, props.rate, props.country],
   ([lines]) => {
     const next = toGridSource(lines)
     source.value = next
     committedSource.value = cloneLines(next)
     if (Array.isArray(lines)) {
       for (const l of lines) {
-        if (l?.ctkMpn) void fetchHistoryPrices(l.ctkMpn)
+        if (l?.ctkMpn) void fetchHistoryPrices(l.ctkMpn, l.country)
       }
     }
   },
@@ -1122,6 +1177,8 @@ function formatReadonlyCell(prop, row) {
     }
     return row.usdPc != null ? `$${row.usdPc}` : '-'
   }
+  if (prop === 'prevFinalPriceRmb') return row.prevFinalPriceRmb != null && String(row.prevFinalPriceRmb).trim() !== '' ? `¥${row.prevFinalPriceRmb}` : '-'
+  if (prop === 'customerTargetPriceRmb') return row.customerTargetPriceRmb != null && String(row.customerTargetPriceRmb).trim() !== '' ? `¥${row.customerTargetPriceRmb}` : '-'
   if (prop === 'displayPriceRmb') return row.displayPriceRmb != null ? `¥${row.displayPriceRmb}` : '-'
   if (prop === 'displayPriceUsd') return row.displayPriceUsd != null ? `$${row.displayPriceUsd}` : '-'
   return row[prop] ?? '-'
@@ -1201,7 +1258,8 @@ function handleMaterialCodeUpdate(rowIndex, val) {
   if (material) patch.packageName = String(material.packageName || '').trim()
   handleRowPatch(rowIndex, patch)
   if (patch.ctkMpn) {
-    void fetchHistoryPrices(patch.ctkMpn)
+    const currentRow = source.value?.[rowIndex] || {}
+    void fetchHistoryPrices(patch.ctkMpn, currentRow.country)
   }
 }
 

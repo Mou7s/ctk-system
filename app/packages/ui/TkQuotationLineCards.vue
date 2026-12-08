@@ -87,7 +87,7 @@
                     <UIcon name="i-lucide-undo-2" class="size-3 text-amber-600 dark:text-amber-400" />
                   </button>
                 </div>
-                <TkQuotationHistoryPrices v-if="model.title !== '-'" :ctk-mpn="model.title" />
+                <TkQuotationHistoryPrices v-if="model.title !== '-'" :ctk-mpn="model.title" :country="props.country" />
               </div>
               <div v-if="isCardPriceModified(model)" class="text-[10px] text-muted flex items-center gap-1">
                 <span class="line-through">原: ¥{{ getCardBasePrice(model) }}</span>
@@ -138,6 +138,7 @@ const props = defineProps({
   // 供在线录入复用：打开行编辑面板（本组件目前只读渲染，编辑交互由页面接管）
   editable: { type: Boolean, default: false },
   reviewPriceEditable: { type: Boolean, default: false },
+  country: { type: String, default: '' },
 })
 
 const emit = defineEmits(['edit-line', 'update:review-price'])

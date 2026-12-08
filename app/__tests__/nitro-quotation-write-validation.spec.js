@@ -396,7 +396,9 @@ describe('Nitro quotation write validation responses', () => {
     expect(params[23]).toBe(1250)
     expect(params[27]).toBe('客户产品名')
     expect(params[28]).toBe(3)
-    expect(params).toHaveLength(29)
+    expect(params[29]).toBeNull()
+    expect(params[30]).toBeNull()
+    expect(params).toHaveLength(31)
   })
 
   it.each(['分销商', '代理商', '终端', 'EMS', '品牌商', '其他'])('persists domestic header and line customer style %s', async (customerStyle) => {

@@ -6,6 +6,8 @@ import { normalizeQuotationOptionValue, quotationOptionRule } from './quotationO
 const NUMERIC_QUOTATION_GRID_KEYS = new Set([
   'qty',
   'originalPriceRmb',
+  'prevFinalPriceRmb',
+  'customerTargetPriceRmb',
   'originalPriceUsd',
   'rate',
   'initialPriceRmb',
@@ -17,6 +19,8 @@ const NUMERIC_QUOTATION_GRID_KEYS = new Set([
 // 单价列统一两位小数：手输 12.4444 也按 12.44 落库，避免页面显示与保存值不一致
 const QUOTATION_GRID_PRICE_KEYS = new Set([
   'originalPriceRmb',
+  'prevFinalPriceRmb',
+  'customerTargetPriceRmb',
   'originalPriceUsd',
   'initialPriceRmb',
   'initialPriceUsd',
@@ -66,6 +70,10 @@ export const QUOTATION_GRID_PASTE_COLUMN_PROPS = [
 export const QUOTATION_GRID_DISPLAY_COLUMN_PROPS = QUOTATION_GRID_PASTE_COLUMN_PROPS
   .filter((prop) => prop !== 'dieSize')
   .flatMap((prop) => prop === 'packageName' ? [prop, 'dieSize'] : [prop])
+
+// 外贸议价单显示列序：在二次价格（originalPriceRmb）前并列展示「上次终审价」与「客户目标价」。
+export const QUOTATION_GRID_NEGOTIATION_DISPLAY_COLUMN_PROPS = QUOTATION_GRID_DISPLAY_COLUMN_PROPS
+  .flatMap((prop) => prop === 'originalPriceRmb' ? ['prevFinalPriceRmb', 'customerTargetPriceRmb', prop] : [prop])
 
 export function roundQuotationPrice(value) {
   const number = Number(value)

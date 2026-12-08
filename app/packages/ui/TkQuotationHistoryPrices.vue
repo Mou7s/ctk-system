@@ -21,6 +21,7 @@
           <span class="flex min-w-0 items-center gap-1 font-medium text-highlighted">
             <UIcon name="i-lucide-history" class="size-3.5 shrink-0 text-primary" />
             <span>同型号历史终审单价</span>
+            <UBadge v-if="normalizedCountry" size="xs" color="neutral" variant="subtle" class="shrink-0">{{ normalizedCountry }}</UBadge>
           </span>
           <span class="max-w-[140px] truncate font-mono text-[10px] text-muted">{{ normalizedMpn }}</span>
         </div>
@@ -68,7 +69,7 @@
           </div>
         </div>
         <div v-else class="py-4 text-center text-muted">
-          暂无同型号历史终审价格
+          {{ normalizedCountry ? `暂无 ${normalizedCountry} 同型号历史终审价格` : '暂无同型号历史终审价格' }}
         </div>
 
         <div class="mt-2 border-t border-muted/40 pt-1.5 text-center text-[10px] text-muted">
@@ -84,50 +85,58 @@ import { computed, ref, watch } from 'vue'
 
 const props = defineProps({
   ctkMpn: { type: String, default: '' },
+  country: { type: String, default: '' },
 })
 
 const normalizedMpn = computed(() => String(props.ctkMpn || '').trim().toUpperCase())
+const normalizedCountry = computed(() => String(props.country || '').trim())
+const requestKey = computed(() => (normalizedCountry.value ? `${normalizedMpn.value}::${normalizedCountry.value}` : normalizedMpn.value))
 const open = ref(false)
 const loading = ref(false)
-const loadedMpn = ref('')
+const loadedKey = ref('')
 const historyPrices = ref([])
 const error = ref('')
 
-watch(normalizedMpn, () => {
+watch(requestKey, () => {
   open.value = false
   loading.value = false
-  loadedMpn.value = ''
+  loadedKey.value = ''
   historyPrices.value = []
   error.value = ''
 })
 
 async function handleOpen(value) {
   open.value = value
-  if (!value || !normalizedMpn.value || loadedMpn.value === normalizedMpn.value || loading.value) return
+  if (!value || !normalizedMpn.value || loadedKey.value === requestKey.value || loading.value) return
 
-  const requestMpn = normalizedMpn.value
+  const currentMpn = normalizedMpn.value
+  const currentCountry = normalizedCountry.value
+  const currentKey = requestKey.value
   loading.value = true
   error.value = ''
   try {
     const request = (await import('@/utils/request')).default
+    const params = currentCountry
+      ? { ctkMpn: currentMpn, country: currentCountry, limit: 5 }
+      : { ctkMpn: currentMpn, limit: 5 }
     const response = await request({
       url: '/tk_custom/quotation/history-prices',
       method: 'get',
-      params: { ctkMpn: requestMpn, limit: 5 },
+      params,
     })
     if (response?.code != null && response.code !== 200) throw new Error(response.msg || '获取历史价格失败')
-    if (requestMpn !== normalizedMpn.value) return
+    if (currentKey !== requestKey.value) return
     historyPrices.value = Array.isArray(response?.data)
       ? response.data
       : (Array.isArray(response?.rows) ? response.rows : [])
-    loadedMpn.value = requestMpn
+    loadedKey.value = currentKey
   } catch {
-    if (requestMpn === normalizedMpn.value) {
+    if (currentKey === requestKey.value) {
       historyPrices.value = []
       error.value = '历史价格加载失败'
     }
   } finally {
-    if (requestMpn === normalizedMpn.value) loading.value = false
+    if (currentKey === requestKey.value) loading.value = false
   }
 }
 

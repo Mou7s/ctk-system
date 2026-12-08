@@ -196,6 +196,22 @@ describe('报价单历史终审价格查询（listQuotationHistoryPrices）', ()
     expect(state.lastParams).toEqual(['CTK123', 5])
   })
 
+  it('传入 country 时只查询同国家的历史终审单价', async () => {
+    state.query = { ctkMpn: 'CTKMBRD10200CT', country: '印度' }
+    await listQuotationHistoryPrices({})
+    expect(state.lastSql).toContain("UPPER(TRIM(COALESCE(NULLIF(TRIM(q.country), ''), l.country, ''))) = UPPER(TRIM(?))")
+    expect(state.lastParams).toEqual(['CTKMBRD10200CT', 7, '印度', 5])
+  })
+
+  it('传入双语国家标签时会规范化为中文国家名后再查询', async () => {
+    state.authenticated.session.permissions.push('tk_custom:quotation:finalReview')
+    state.query = { ctkMpn: 'CTKMBRD10200CT', country: '印度 / India' }
+    await listQuotationHistoryPrices({})
+    expect(state.lastSql).not.toContain('q.salesperson_id = ?')
+    expect(state.lastSql).toContain("UPPER(TRIM(COALESCE(NULLIF(TRIM(q.country), ''), l.country, ''))) = UPPER(TRIM(?))")
+    expect(state.lastParams).toEqual(['CTKMBRD10200CT', '印度', 5])
+  })
+
   it('没有报价单权限时拦截 403', async () => {
     state.permission = false
     const res = await listQuotationHistoryPrices({})
@@ -225,7 +241,7 @@ describe('前端网格与 API 模块同型号历史单价守护', () => {
 
     // 守卫：单价列具备独立分支与历史价 Popover
     expect(content).toContain("col.prop === 'originalPriceRmb'")
-    expect(content).toContain('hasHistoryPrices(row.ctkMpn)')
+    expect(content).toContain('hasHistoryPrices(row.ctkMpn, row.country)')
     expect(content).toContain('isHistoryPopoverOpen(rowIndex)')
     expect(content).toContain('applyHistoryPrice(rowIndex, colIndex, item.priceRmb)')
     expect(content).toContain('同型号历史终审单价')
@@ -233,7 +249,7 @@ describe('前端网格与 API 模块同型号历史单价守护', () => {
     expect(content).toContain('终审价')
     expect(content).toContain('参考客户')
     expect(content).toContain('fetchHistoryPrices')
-    expect(content).toContain('params: { ctkMpn: key, limit: 5 }')
+    expect(content).toContain('{ ctkMpn: key, country: resolvedCountry, limit: 5 }')
   })
 
   it('审核历史价格弹层显示每条记录的封装，缺失时显示占位', async () => {

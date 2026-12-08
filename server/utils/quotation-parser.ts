@@ -31,6 +31,8 @@ export interface QuotationLineInput {
   dieSize: string
   spqReel: string
   originalPriceRmb: number | null
+  prevFinalPriceRmb?: number | null
+  customerTargetPriceRmb?: number | null
   rate: number | null
   /** 千只美元价（自动算，不接受手填） */
   originalPriceUsd: number | null

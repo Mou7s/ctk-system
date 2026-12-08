@@ -160,7 +160,8 @@ const LINE_COLUMNS = `
   id, quotation_id, line_no, quote_date, country, customer_style, quote_to, end_user, application,
   manufacturer, manufacturer_mpn, qty, unit, ctk_mpn, material_code, package_name, die_size, spq_reel,
   original_price_rmb, rate, original_price_usd, lead_time, remark, datasheet,
-  initial_price_rmb, initial_price_usd, final_price_rmb, final_price_usd, customer_material_name, min_pack_count
+  initial_price_rmb, initial_price_usd, final_price_rmb, final_price_usd, customer_material_name, min_pack_count,
+  prev_final_price_rmb, customer_target_price_rmb
 `
 
 function statusLabel(status: unknown, businessType: QuotationBusinessType = 'FOREIGN'): string {
@@ -266,6 +267,9 @@ function mapQuotationRow(row: any) {
     id: Number(row.id),
     businessType: row.business_type || 'FOREIGN',
     quoteNo: row.quote_no,
+    parentId: row.parent_id == null ? null : Number(row.parent_id),
+    parentQuoteNo: row.parent_quote_no || '',
+    quoteRound: Number(row.quote_round || 1),
     inputMode: row.input_mode || 'UPLOAD',
     originalName: row.original_name,
     sourceSheetName: row.source_sheet_name,
@@ -332,6 +336,8 @@ function mapLineRow(row: any) {
     dieSize: row.die_size || '',
     spqReel: row.spq_reel || '',
     originalPriceRmb: row.original_price_rmb == null ? null : Number(row.original_price_rmb),
+    prevFinalPriceRmb: row.prev_final_price_rmb == null ? null : Number(row.prev_final_price_rmb),
+    customerTargetPriceRmb: row.customer_target_price_rmb == null ? null : Number(row.customer_target_price_rmb),
     rate: row.rate == null ? null : Number(row.rate),
     originalPriceUsd: row.original_price_usd == null ? null : Number(row.original_price_usd),
     leadTime: row.lead_time || '',
@@ -461,6 +467,10 @@ function reviewerCapabilities(session: AuthSession, row: any, businessType: Quot
     canDownload: hasPermission(session, permissions.download)
       && status === 'APPROVED'
       && (isOwner || canReviewAll),
+    canNegotiate: businessType === 'FOREIGN'
+      && canUpload
+      && status === 'APPROVED'
+      && (isOwner || isAdmin),
     canUpload,
     canRemind: isOwner && pendingStatuses.includes(status),
     canWithdraw: canUpload
@@ -792,7 +802,8 @@ const LINE_INSERT_COLUMNS = `
   quotation_id, line_no, quote_date, country, customer_style, quote_to, end_user, application,
   manufacturer, manufacturer_mpn, qty, unit, ctk_mpn, material_code, package_name, die_size, spq_reel,
   original_price_rmb, rate, original_price_usd, lead_time, remark, datasheet,
-  initial_price_rmb, initial_price_usd, final_price_rmb, final_price_usd, customer_material_name, min_pack_count
+  initial_price_rmb, initial_price_usd, final_price_rmb, final_price_usd, customer_material_name, min_pack_count,
+  prev_final_price_rmb, customer_target_price_rmb
 `
 
 function lineBaseParams(quotationId: number, line: QuotationLineInput) {
@@ -806,12 +817,12 @@ function lineBaseParams(quotationId: number, line: QuotationLineInput) {
 
 /** 提交：同时把「业务员报价」存成初审价快照（initial = original） */
 function lineParams(quotationId: number, line: QuotationLineInput) {
-  return [...lineBaseParams(quotationId, line), line.originalPriceRmb, line.originalPriceUsd, null, null, line.customerMaterialName || '', line.minPackCount ?? null]
+  return [...lineBaseParams(quotationId, line), line.originalPriceRmb, line.originalPriceUsd, null, null, line.customerMaterialName || '', line.minPackCount ?? null, line.prevFinalPriceRmb ?? null, line.customerTargetPriceRmb ?? null]
 }
 
 /** 存草稿：不写初审/终审价 */
 function formLineParams(quotationId: number, line: QuotationLineInput) {
-  return [...lineBaseParams(quotationId, line), null, null, null, null, line.customerMaterialName || '', line.minPackCount ?? null]
+  return [...lineBaseParams(quotationId, line), null, null, null, null, line.customerMaterialName || '', line.minPackCount ?? null, line.prevFinalPriceRmb ?? null, line.customerTargetPriceRmb ?? null]
 }
 
 function boundedText(value: unknown, label: string, maxLength: number): string {
@@ -824,7 +835,7 @@ function formLineHasValues(line: any): boolean {
   return [
     line?.quoteDate, line?.country, line?.customerStyle, line?.quoteTo, line?.application, line?.customerMaterialName, line?.minPackCount,
     line?.manufacturer, line?.manufacturerMpn, line?.qty, line?.unit, line?.ctkMpn, line?.materialCode, line?.packageName,
-    line?.dieSize, line?.spqReel, line?.originalPriceRmb, line?.rate, line?.leadTime,
+    line?.dieSize, line?.spqReel, line?.originalPriceRmb, line?.prevFinalPriceRmb, line?.customerTargetPriceRmb, line?.rate, line?.leadTime,
     line?.datasheet, line?.remark,
   ].some((value) => text(value) !== '')
 }
@@ -875,6 +886,8 @@ function normalizeFormLines(body: any, customerName: string, action: 'save' | 's
       dieSize: boundedText(line.dieSize, `第${lineNo}行芯片大小`, 255),
       spqReel: boundedText(line.spqReel, `第${lineNo}行SPQ/Reel`, 255),
       originalPriceRmb: rmb,
+      prevFinalPriceRmb: domestic ? null : nullablePrice(line.prevFinalPriceRmb, `第${lineNo}行上次终审价`),
+      customerTargetPriceRmb: domestic ? null : nullablePrice(line.customerTargetPriceRmb, `第${lineNo}行客户目标价`),
       rate,
       // 美元价不接受手填：千只美元价 = 人民币单价 ÷ 汇率
       originalPriceUsd: computeUsdPriceKpcs(rmb, rate),
@@ -930,8 +943,16 @@ function normalizeFormPayload(body: any, action: 'save' | 'submit', businessType
       ? decimal(body.rate, '基准汇率', { positive: true })
       : (firstLine?.rate ?? null)
   const quoteDate = body.quoteDate ? dateOnly(body.quoteDate, '报价日期') : (firstLine?.quoteDate || null)
+  const rawParentId = body.parentId
+  const parentId = businessType === 'FOREIGN' && rawParentId != null && text(rawParentId) !== ''
+    ? Number(rawParentId)
+    : null
+  if (parentId != null && (!Number.isSafeInteger(parentId) || parentId <= 0)) {
+    writeFail('来源报价单ID不符合规范')
+  }
   return {
     action,
+    parentId,
     customerName,
     endUser,
     country,
@@ -959,8 +980,36 @@ async function insertQuotationLines(connection: PoolConnection, quotationId: num
     await connection.execute(mysqlQueryOptions(`
       INSERT INTO tk_quotation_line
         (${LINE_INSERT_COLUMNS})
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `), draft ? formLineParams(quotationId, line) : lineParams(quotationId, line))
+  }
+}
+
+async function allocateNegotiationNumber(connection: PoolConnection, parentHeader: any) {
+  const parentQuoteNo = String(parentHeader.quote_no || '').trim()
+  const baseQuoteNo = parentQuoteNo.replace(/-R\d+$/iu, '')
+  const [existingRows] = await connection.query<RowDataPacket[]>(mysqlQueryOptions(`
+    SELECT quote_no, quote_round
+    FROM tk_quotation
+    WHERE business_type = 'FOREIGN'
+      AND (quote_no = ? OR quote_no LIKE CONCAT(?, '-R%'))
+    FOR UPDATE
+  `), [baseQuoteNo, baseQuoteNo])
+  let maxRound = Math.max(1, Number(parentHeader.quote_round || 1))
+  for (const row of existingRows || []) {
+    const rowRound = Number(row.quote_round || 1)
+    if (Number.isFinite(rowRound) && rowRound > maxRound) maxRound = rowRound
+    const match = String(row.quote_no || '').match(/-R(\d+)$/iu)
+    if (match) {
+      const suffixRound = Number(match[1])
+      if (Number.isFinite(suffixRound) && suffixRound > maxRound) maxRound = suffixRound
+    }
+  }
+  const nextRound = maxRound + 1
+  return {
+    quoteNo: `${baseQuoteNo}-R${nextRound}`,
+    quoteRound: nextRound,
+    parentQuoteNo,
   }
 }
 
@@ -979,23 +1028,44 @@ async function createQuotationHandler(event: H3Event, businessType: QuotationBus
     requestKey,
     payload,
     async (session, connection) => {
-      const number = await allocateQuotationNumber(connection, businessType)
+      let number: string
+      let parentId: number | null = null
+      let parentQuoteNo: string | null = null
+      let quoteRound = 1
+      if (businessType === 'FOREIGN' && payload.parentId != null) {
+        const parent = await fetchQuotation(connection, payload.parentId, true, 'FOREIGN')
+        if (!parent) writeFail('来源报价单不存在', 404)
+        if (String(parent.header.status) !== 'APPROVED') writeFail('只有已通过的报价单才能发起议价', 409)
+        if (Number(parent.header.salesperson_id) !== session.userId && session.userId !== 1) {
+          writeFail('只能对自己创建的已通过报价单发起议价', 403)
+        }
+        const allocated = await allocateNegotiationNumber(connection, parent.header)
+        number = allocated.quoteNo
+        parentId = payload.parentId
+        parentQuoteNo = allocated.parentQuoteNo
+        quoteRound = allocated.quoteRound
+      } else {
+        number = await allocateQuotationNumber(connection, businessType)
+      }
       const status: QuotationStatus = action === 'submit' ? firstPendingStatus(businessType) : 'DRAFT'
+      const negotiationCols = parentId != null ? ', parent_id, parent_quote_no, quote_round' : ''
+      const negotiationPlaceholders = parentId != null ? ', ?, ?, ?' : ''
+      const negotiationParams = parentId != null ? [parentId, parentQuoteNo, quoteRound] : []
       const result: any = await connection.execute(mysqlQueryOptions(`
         INSERT INTO tk_quotation
           (business_type, quote_no, input_mode, original_name, storage_path, source_sheet_name,
            quote_date, customer_name, end_user, country, customer_style, rate,
            delivery_terms, validity, payment_term, contact_text,
-           salesperson_id, salesperson_name, status, line_count, customer_address, customer_phone, customer_application${businessType === 'FOREIGN' ? ', city' : ''}, create_time, update_time)
-        VALUES (?, ?, 'FORM', '系统录入', '', '报价单', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${businessType === 'FOREIGN' ? ', ?' : ''}, NOW(), NOW())
+           salesperson_id, salesperson_name, status, line_count, customer_address, customer_phone, customer_application${businessType === 'FOREIGN' ? ', city' : ''}${negotiationCols}, create_time, update_time)
+        VALUES (?, ?, 'FORM', '系统录入', '', '报价单', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${businessType === 'FOREIGN' ? ', ?' : ''}${negotiationPlaceholders}, NOW(), NOW())
       `), [
         businessType, number, payload.quoteDate, payload.customerName, payload.endUser, payload.country, payload.customerStyle, payload.rate,
         payload.deliveryTerms, payload.validity, payload.paymentTerm, payload.contactText || '',
-        session.userId, sessionName(session), status, payload.lines.length, payload.customerAddress, payload.customerPhone, payload.customerApplication, ...(businessType === 'FOREIGN' ? [payload.city] : []),
+        session.userId, sessionName(session), status, payload.lines.length, payload.customerAddress, payload.customerPhone, payload.customerApplication, ...(businessType === 'FOREIGN' ? [payload.city] : []), ...negotiationParams,
       ])
       const quotationId = Number(result[0]?.insertId)
       await insertQuotationLines(connection, quotationId, payload.lines, action === 'save')
-      await insertRevision(connection, quotationId, 'SALES', action === 'save' ? 'DRAFT_SAVE' : 'SUBMIT_INITIAL', '', session, businessType)
+      await insertRevision(connection, quotationId, 'SALES', action === 'save' ? 'DRAFT_SAVE' : 'SUBMIT_INITIAL', parentQuoteNo ? `基于 ${parentQuoteNo} 发起第 ${quoteRound} 轮议价` : '', session, businessType)
       if (action === 'submit') {
         notifyTarget = {
           businessType,
@@ -1007,7 +1077,7 @@ async function createQuotationHandler(event: H3Event, businessType: QuotationBus
           operatorName: sessionName(session),
         }
       }
-      businessResult = apiSuccess({ id: quotationId, quoteNo: number, status, statusLabel: statusLabel(status, businessType) }, action === 'save' ? '报价单草稿已保存' : '报价单已提交初审')
+      businessResult = apiSuccess({ id: quotationId, quoteNo: number, parentId, parentQuoteNo: parentQuoteNo || '', quoteRound, status, statusLabel: statusLabel(status, businessType) }, action === 'save' ? '报价单草稿已保存' : '报价单已提交初审')
       return businessResult
     },
     '报价单创建失败',
@@ -2830,8 +2900,21 @@ export async function listQuotationHistoryPrices(event: H3Event) {
 
     const requestedLimit = Number(query.limit ?? 5)
     const limit = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : 5, 1), 5)
+    const rawCountry = String(query.country || '').trim()
+    const country = rawCountry ? String(normalizeQuotationOptionValue('country', rawCountry) || rawCountry).trim() : ''
     // 普通销售员只能查看本人名下的历史报价；但 VJ 和 BINARY 作为价格参考客户对所有业务员公开。
     const ownerOnly = !canViewAllQuotations(session)
+    const extraWhere: string[] = []
+    const params: unknown[] = [ctkMpn]
+    if (ownerOnly) {
+      extraWhere.push(`AND (q.salesperson_id = ? OR UPPER(TRIM(q.customer_name)) REGEXP '${QUOTATION_REFERENCE_CUSTOMERS_SQL_PATTERN}')`)
+      params.push(session.userId)
+    }
+    if (country) {
+      extraWhere.push(`AND UPPER(TRIM(COALESCE(NULLIF(TRIM(q.country), ''), l.country, ''))) = UPPER(TRIM(?))`)
+      params.push(country)
+    }
+    params.push(limit)
 
     const [rows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
       SELECT 
@@ -2855,11 +2938,11 @@ export async function listQuotationHistoryPrices(event: H3Event) {
       WHERE q.status = 'APPROVED'
         AND q.business_type = 'FOREIGN'
         AND UPPER(TRIM(l.ctk_mpn)) = UPPER(TRIM(?))
-        ${ownerOnly ? `AND (q.salesperson_id = ? OR UPPER(TRIM(q.customer_name)) REGEXP '${QUOTATION_REFERENCE_CUSTOMERS_SQL_PATTERN}')` : ''}
+        ${extraWhere.join('\n        ')}
         AND COALESCE(l.final_price_rmb, l.initial_price_rmb, l.original_price_rmb) > 0
       ORDER BY COALESCE(q.quote_date, q.create_time) DESC, l.id DESC
       LIMIT ?
-    `), ownerOnly ? [ctkMpn, session.userId, limit] : [ctkMpn, limit])
+    `), params)
 
     const list = (rows || []).map((row: any) => {
       const priceRmb = Number(row.finalPriceRmb)

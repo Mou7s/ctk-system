@@ -105,7 +105,18 @@
             >
               <template #quoteNo-cell="{ row }">
                 <div class="leading-tight">
-                  <button type="button" class="font-mono font-semibold text-primary hover:underline" @click="openRecord(row.original)">{{ row.original.quoteNo }}</button>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" class="font-mono font-semibold text-primary hover:underline" @click="openRecord(row.original)">{{ row.original.quoteNo }}</button>
+                    <UBadge
+                      v-if="Number(row.original.quoteRound || 1) > 1"
+                      color="warning"
+                      variant="soft"
+                      size="xs"
+                      :title="row.original.parentQuoteNo ? `来源单号：${row.original.parentQuoteNo}` : '议价报价单'"
+                    >
+                      第{{ row.original.quoteRound }}轮议价
+                    </UBadge>
+                  </div>
                   <div class="mt-0.5 truncate text-[11px] text-muted" :title="`提交 ${row.original.createTime || '-'} · ${row.original.originalName || '-'}`">{{ row.original.createTime || '-' }} · {{ row.original.originalName || '-' }}</div>
                 </div>
               </template>
@@ -166,7 +177,19 @@
                     </UButton>
                   </template>
                   <UButton
-                    v-else-if="canDownloadRow(row.original)"
+                    v-if="row.original.canNegotiate"
+                    size="xs"
+                    color="warning"
+                    variant="soft"
+                    icon="i-lucide-handshake"
+                    title="基于此已通过报价单发起新一轮议价"
+                    aria-label="发起议价"
+                    @click="openNegotiate(row.original)"
+                  >
+                    发起议价
+                  </UButton>
+                  <UButton
+                    v-if="canDownloadRow(row.original) && !canReviewRow(row.original) && !row.original.canEditDraft"
                     size="xs"
                     color="success"
                     variant="soft"
@@ -504,6 +527,18 @@
                 </div>
               </div>
 
+              <!-- 议价提示条：保留上次终审价参考，引导填写客户目标价与二次价格 -->
+              <div
+                v-if="isFormNegotiation"
+                class="mx-2.5 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-1.5 text-xs text-warning"
+              >
+                <span class="flex items-center gap-1.5 font-medium">
+                  <UIcon name="i-lucide-handshake" class="size-4 shrink-0" />
+                  <span>
+                    第 {{ negotiationRound }} 轮议价（来源单号：{{ negotiationParentQuoteNo || '-' }}）：已保留上次终审价作为参考，请填写「客户目标价」与「二次价格」，可删除无需议价的行。
+                  </span>
+                </span>
+              </div>
               <!-- 明细输入表格交给 RevoGrid 自己渲染 -->
               <TkQuotationLowPriceNotice class="mx-2.5 mt-2" :customer-name="formData.customerName" :lines="formData.lines" :id="editingId || 0" />
               <div class="min-h-[14rem] flex-1 overflow-hidden">
@@ -511,7 +546,9 @@
                   ref="formGridRef"
                   :lines="formData.lines"
                   :rate="formData.rate"
-                  :column-order="QUOTATION_GRID_DISPLAY_COLUMN_PROPS"
+                  :country="formData.country"
+                  :negotiation="isFormNegotiation"
+                  :column-order="isFormNegotiation ? QUOTATION_GRID_NEGOTIATION_DISPLAY_COLUMN_PROPS : QUOTATION_GRID_DISPLAY_COLUMN_PROPS"
                   :option-picker="false"
                   :dropdown-append-to="'.quotation-upload-modal-content'"
                   :material-options="materialOptions"
@@ -837,10 +874,10 @@
                   <div class="col-span-2">联系人：<b class="text-highlighted font-normal">{{ detail.contactText || '-' }}</b></div>
                 </div>
                 <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="border-t border-muted pt-1.5 space-y-1 text-[11px]">
-                  <div v-if="detail.preComment" class="text-primary truncate">初审：{{ detail.preComment }}</div>
-                  <div v-if="detail.initialComment" class="text-primary truncate">二审：{{ detail.initialComment }}</div>
-                  <div v-if="detail.secondComment" class="text-primary truncate">三审：{{ detail.secondComment }}</div>
-                  <div v-if="detail.finalComment" class="text-amber-500 truncate">终审：{{ detail.finalComment }}</div>
+                  <div v-if="detail.preComment" class="whitespace-pre-wrap break-words text-primary">初审：{{ detail.preComment }}</div>
+                  <div v-if="detail.initialComment" class="whitespace-pre-wrap break-words text-primary">二审：{{ detail.initialComment }}</div>
+                  <div v-if="detail.secondComment" class="whitespace-pre-wrap break-words text-primary">三审：{{ detail.secondComment }}</div>
+                  <div v-if="detail.finalComment" class="whitespace-pre-wrap break-words text-amber-500">终审：{{ detail.finalComment }}</div>
                 </div>
               </div>
 
@@ -875,6 +912,15 @@
                   </div>
                   <span class="truncate text-sm font-bold text-highlighted" :title="detail.customerName">{{ detail.customerName || '未指定客户' }}</span>
                   <UBadge :color="statusColor(detail.status)" variant="soft" size="xs">{{ detail.statusLabel }}</UBadge>
+                  <UBadge
+                    v-if="isDetailNegotiation"
+                    color="warning"
+                    variant="soft"
+                    size="xs"
+                    :title="detail.parentQuoteNo ? `来源单号：${detail.parentQuoteNo}` : ''"
+                  >
+                    第{{ detail.quoteRound }}轮议价{{ detail.parentQuoteNo ? ` · 来源 ${detail.parentQuoteNo}` : '' }}
+                  </UBadge>
                   <span class="font-mono text-xs text-muted" :title="detail.quoteNo">单号：{{ detail.quoteNo }}</span>
                   <span class="text-xs text-muted">业务员：<span class="font-medium text-highlighted">{{ detail.salespersonName || '-' }}</span></span>
                   <span class="hidden text-xs text-muted lg:inline">提交时间：<span class="font-mono text-highlighted">{{ detail.createTime || '-' }}</span></span>
@@ -884,6 +930,7 @@
                 <div class="flex shrink-0 items-center gap-2">
                   <UBadge v-if="zeroPriceLineCount" color="warning" variant="soft" size="xs" icon="i-lucide-triangle-alert">{{ zeroPriceLineCount }} 行单价为 0</UBadge>
                   <UInput ref="detailSearchRef" v-model="detailSearch" icon="i-lucide-search" size="xs" placeholder="快速筛选型号、封装、描述…" class="w-48" />
+                  <UButton v-if="detail.canNegotiate" color="warning" size="xs" variant="soft" icon="i-lucide-handshake" @click="openNegotiate(detail)">发起议价</UButton>
                   <UButton v-if="detail.canDownload" color="success" size="xs" variant="soft" icon="i-lucide-download" @click="download(detail.id)">下载已审核 Excel</UButton>
                 </div>
               </div>
@@ -915,10 +962,10 @@
               </div>
 
               <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
-                <span v-if="detail.preComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.preComment">初审意见: {{ detail.preComment }}</span>
-                <span v-if="detail.initialComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">二审意见: {{ detail.initialComment }}</span>
-                <span v-if="detail.secondComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">三审意见: {{ detail.secondComment }}</span>
-                <span v-if="detail.finalComment" class="max-w-md truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
+                <span v-if="detail.preComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.preComment">初审意见: {{ detail.preComment }}</span>
+                <span v-if="detail.initialComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">二审意见: {{ detail.initialComment }}</span>
+                <span v-if="detail.secondComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">三审意见: {{ detail.secondComment }}</span>
+                <span v-if="detail.finalComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
               </div>
 
               <!-- 审批留痕：默认收起成一行，展开后显示轮次 -->
@@ -1001,6 +1048,7 @@
             <TkQuotationLineCards
               v-if="isPhone"
               :lines="filteredLines"
+              :country="detail?.country || ''"
               empty-text="没有匹配的明细行"
               :review-price-editable="Boolean(reviewStage)"
               @update:review-price="updateReviewPrice"
@@ -1009,7 +1057,9 @@
               v-else
               :lines="filteredLines"
               :rate="Number(detail?.rate) || 6.7"
-              :column-order="QUOTATION_GRID_DISPLAY_COLUMN_PROPS"
+              :country="detail?.country || ''"
+              :negotiation="isDetailNegotiation"
+              :column-order="isDetailNegotiation ? QUOTATION_GRID_NEGOTIATION_DISPLAY_COLUMN_PROPS : QUOTATION_GRID_DISPLAY_COLUMN_PROPS"
               dropdown-append-to=".quotation-detail-modal-content"
               :readonly="true"
               :review-price-editable="Boolean(reviewStage)"
@@ -1227,6 +1277,7 @@ import {
   DEFAULT_QUOTATION_UNIT,
   QUOTATION_GRID_PASTE_COLUMN_PROPS,
   QUOTATION_GRID_DISPLAY_COLUMN_PROPS,
+  QUOTATION_GRID_NEGOTIATION_DISPLAY_COLUMN_PROPS,
   QUOTATION_COUNTRY_MENU_OPTIONS,
   QUOTATION_CUSTOMER_STYLE_OPTIONS,
   QUOTATION_VALIDITY_OPTIONS,
@@ -1352,7 +1403,21 @@ const parseError = ref('')
 const parsedData = ref(null)
 const editingId = ref(null)
 const editingQuoteNo = ref('')
-const uploadModalTitle = computed(() => (editingId.value ? `编辑外贸报价单 · ${editingQuoteNo.value}` : '新建外贸报价单'))
+const negotiationParentId = ref(null)
+const negotiationParentQuoteNo = ref('')
+const negotiationRound = ref(1)
+const isFormNegotiation = computed(() => Boolean(negotiationParentId.value) || negotiationRound.value > 1)
+const uploadModalTitle = computed(() => {
+  if (editingId.value) {
+    return negotiationRound.value > 1
+      ? `编辑第 ${negotiationRound.value} 轮议价单 · ${editingQuoteNo.value}`
+      : `编辑外贸报价单 · ${editingQuoteNo.value}`
+  }
+  if (negotiationParentId.value) {
+    return `发起第 ${negotiationRound.value} 轮议价 · 基于 ${negotiationParentQuoteNo.value}`
+  }
+  return '新建外贸报价单'
+})
 
 // 尺寸固定：切换「在线表格录入 / 导入 Excel 模板」两个 tab 时弹窗不许改大小 ——
 // 空态（导入 Excel 还没选文件）只是把内容居中，不再把弹窗缩成小卡片
@@ -1491,6 +1556,7 @@ const isZeroPrice = (value) => isQuotationZeroPriceValue(value)
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref(null)
+const isDetailNegotiation = computed(() => Boolean(detail.value?.parentId) || Number(detail.value?.quoteRound || 1) > 1)
 const editableLines = ref([])
 // 详情/审核明细网格的撤销重做（与已移除的录入粘贴历史无关，这里复用同一份历史栈实现）
 const detailHistory = createQuotationPasteHistory()
@@ -1658,6 +1724,7 @@ const phoneDetailMenuItems = computed(() => {
   if (row.canEditDraft) items.push({ label: row.status === 'RETURNED' ? '修改报价单' : '编辑草稿', icon: 'i-lucide-square-pen', onSelect: () => openEdit(row) })
   if (canWithdrawRow(row)) items.push({ label: '撤回为草稿', icon: 'i-lucide-undo-2', onSelect: () => handleWithdraw(row) })
   if (row.canDeleteDraft) items.push({ label: '删除草稿', icon: 'i-lucide-trash-2', color: 'error', onSelect: () => handleDeleteDraft(row) })
+  if (row.canNegotiate) items.push({ label: '发起议价', icon: 'i-lucide-handshake', onSelect: () => openNegotiate(row) })
   if (row.canDownload) items.push({ label: '下载已审核 Excel', icon: 'i-lucide-download', onSelect: () => download(row.id) })
   return items
 })
@@ -1894,6 +1961,9 @@ function openUpload() {
   uploadOpen.value = true
   editingId.value = null
   editingQuoteNo.value = ''
+  negotiationParentId.value = null
+  negotiationParentQuoteNo.value = ''
+  negotiationRound.value = 1
   inputMode.value = 'form'
   resetFormData({ quoteDate: formatQuotationDate(new Date()) })
   resetFormHistory()
@@ -1929,6 +1999,9 @@ async function openEdit(record) {
   parsedData.value = null
   editingId.value = data.id
   editingQuoteNo.value = data.quoteNo || ''
+  negotiationParentId.value = data.parentId || null
+  negotiationParentQuoteNo.value = data.parentQuoteNo || ''
+  negotiationRound.value = Number(data.quoteRound || 1)
   const firstLine = (data.lines || [])[0] || {}
   resetFormData({
     customerName: data.customerName || firstLine.quoteTo || '',
@@ -1942,6 +2015,64 @@ async function openEdit(record) {
     validity: data.validity,
     paymentTerm: data.paymentTerm,
     lines: data.lines || [],
+  })
+  resetFormHistory()
+  inputMode.value = 'form'
+  uploadOpen.value = true
+}
+
+// 发起二轮/多轮议价：基于已通过报价单预填全部客户信息与明细，锁定上次终审价作参考
+async function openNegotiate(record) {
+  if (!record?.id) return
+  const response = await getQuotation(record.id)
+  if (response?.code !== 200) {
+    toast.add({ title: response?.msg || '报价单详情加载失败', color: 'error' })
+    return
+  }
+  const data = response.data || {}
+  if (data.status !== 'APPROVED' || data.canNegotiate === false) {
+    toast.add({ title: '只有本人创建的已通过报价单可以发起议价', color: 'warning' })
+    return
+  }
+  if (detailOpen.value) closeDetail()
+  parseError.value = ''
+  uploadParsing.value = false
+  uploadSubmitting.value = false
+  void fetchMaterialOptions()
+  selectedFile.value = null
+  parsedData.value = null
+  editingId.value = null
+  editingQuoteNo.value = ''
+  negotiationParentId.value = data.id
+  negotiationParentQuoteNo.value = data.quoteNo || ''
+  negotiationRound.value = Number(data.quoteRound || 1) + 1
+  const firstLine = (data.lines || [])[0] || {}
+  const negotiationLines = (data.lines || []).map((line) => {
+    const prevFinal = line.finalPriceRmb ?? line.initialPriceRmb ?? line.originalPriceRmb ?? null
+    return {
+      ...line,
+      id: undefined,
+      prevFinalPriceRmb: prevFinal,
+      customerTargetPriceRmb: null,
+      originalPriceRmb: prevFinal,
+      initialPriceRmb: null,
+      initialPriceUsd: null,
+      finalPriceRmb: null,
+      finalPriceUsd: null,
+    }
+  })
+  resetFormData({
+    customerName: data.customerName || firstLine.quoteTo || '',
+    endUser: data.endUser || firstLine.endUser || '',
+    country: data.country || firstLine.country || '',
+    city: data.city || '',
+    customerStyle: data.customerStyle || firstLine.customerStyle || '',
+    rate: data.rate ?? firstLine.rate ?? 6.7,
+    quoteDate: formatQuotationDate(new Date()),
+    deliveryTerms: data.deliveryTerms,
+    validity: data.validity,
+    paymentTerm: data.paymentTerm,
+    lines: negotiationLines,
   })
   resetFormHistory()
   inputMode.value = 'form'
@@ -1994,6 +2125,9 @@ function closeUpload() {
   // 先清内容再关：关弹窗的 watcher 用「还有没有内容」判断要不要确认，先清掉就不会重复弹确认
   editingId.value = null
   editingQuoteNo.value = ''
+  negotiationParentId.value = null
+  negotiationParentQuoteNo.value = ''
+  negotiationRound.value = 1
   selectedFile.value = null
   parsedData.value = null
   parseError.value = ''
@@ -2817,6 +2951,8 @@ function normalizeFormSubmitLines() {
       dieSize: cleanQuotationText(line.dieSize),
       spqReel: cleanQuotationText(line.spqReel),
       originalPriceRmb: cleanPrice(line.originalPriceRmb),
+      prevFinalPriceRmb: cleanPrice(line.prevFinalPriceRmb),
+      customerTargetPriceRmb: cleanPrice(line.customerTargetPriceRmb),
       rate: normRate(line.rate) || headerRate,
       // 交期日期回落成 ISO 再提交（网格里显示的是 Excel 的 dd-mmm-yy）
       leadTime: normalizeQuotationLeadTime(cleanQuotationText(line.leadTime)),
@@ -2877,6 +3013,7 @@ async function submitFormQuotation(action = 'submit') {
     const payload = {
       action,
       requestId: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      ...(negotiationParentId.value && !editingId.value ? { parentId: negotiationParentId.value } : {}),
       customerName: String(formData.customerName || '').trim(),
       endUser: String(formData.endUser || '').trim(),
       country: String(formData.country || '').trim(),

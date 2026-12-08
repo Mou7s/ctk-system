@@ -52,4 +52,37 @@ describe('审核历史价客户信息', () => {
     }
     wrapper.unmount()
   })
+
+  it('传入 country 时仅请求该国家的历史价格并展示国家标识与空态文案', async () => {
+    request.mockClear()
+    request.mockResolvedValue({ code: 200, data: [] })
+    const wrapper = mount(TkQuotationHistoryPrices, {
+      props: { ctkMpn: 'TKMBR0540', country: '印度' },
+      global: {
+        stubs: {
+          UPopover: { template: '<div><slot /><slot name="content" /></div>' },
+          UBadge: { template: '<span><slot /></span>' },
+        },
+      },
+    })
+    await wrapper.vm.$.setupState.handleOpen(true)
+    await flushPromises()
+    expect(request).toHaveBeenCalledWith({
+      url: '/tk_custom/quotation/history-prices',
+      method: 'get',
+      params: { ctkMpn: 'TKMBR0540', country: '印度', limit: 5 },
+    })
+    expect(wrapper.text()).toContain('印度')
+    expect(wrapper.text()).toContain('暂无 印度 同型号历史终审价格')
+
+    await wrapper.setProps({ country: '俄罗斯' })
+    await wrapper.vm.$.setupState.handleOpen(true)
+    await flushPromises()
+    expect(request).toHaveBeenLastCalledWith({
+      url: '/tk_custom/quotation/history-prices',
+      method: 'get',
+      params: { ctkMpn: 'TKMBR0540', country: '俄罗斯', limit: 5 },
+    })
+    wrapper.unmount()
+  })
 })

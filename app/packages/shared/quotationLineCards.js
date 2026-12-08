@@ -43,6 +43,8 @@ export const QUOTATION_LINE_CARD_DETAIL_FIELDS = [
   { key: 'dieSize', label: '芯片大小', mono: true },
   { key: 'spqReel', label: 'SPQ / Reel', mono: true },
   { key: 'datasheet', label: '规格书', mono: true },
+  { key: 'prevFinalPriceRmb', label: '上次终审价(RMB)', mono: true, priceRmb: true },
+  { key: 'customerTargetPriceRmb', label: '客户目标价(RMB)', mono: true, priceRmb: true },
   { key: 'finalPriceRmb', label: '最终报价(人民币)', mono: false, priceRmb: true },
   { key: 'finalPriceUsd', label: '最终报价(美元)', mono: false, priceUsd: true },
   { key: 'remark', label: '备注' },
