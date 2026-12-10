@@ -96,7 +96,7 @@ flowchart LR
 
 ## 7. 企业内部运营、IT 资产与企微协同
 
-将 IT 设备台账、人力资源、企微考勤、ESD 门禁及厂区广播统一纳入后台治理。
+将 IT 设备台账、人力资源、企微考勤及厂区广播统一纳入后台治理。
 
 | 模块 | 前端路由 | 核心能力 | 主要数据与集成 |
 | --- | --- | --- | --- |
@@ -104,7 +104,6 @@ flowchart LR
 | 考勤核算 | `/tk_custom/wecomAttendance` | 拉取企业微信打卡与审批记录，支持车间自由上下班（含超长白班加班与夜班跨天夜宵配对）、保安自由上下班（12h/6h/18h 折算）、厨房/食堂七天制（10h/11.5h 折算）及切组过渡期旧规则兜底重算，支持白标抬头报表导出 | MySQL、企业微信 API |
 | 入离职汇总 | `/tk_custom/employmentSummary` | 员工入职、离职与在职人数月度趋势统计、图表展示与报表导出 | MySQL、企业微信通讯录 |
 | 人才库 | `/tk_custom/talent_pool` | 候选人简历归档、岗位匹配检索与跟进记录 | MySQL |
-| ESD 门禁记录 | `/tk_custom/attendance` | 车间防静电（ESD）门禁检测与通行流水查询 | MySQL |
 | 企业微信通讯录 | `/tk_custom/wxuser` | 企业微信组织架构与成员同步预览、差异校验及定时自动同步 | MySQL、企业微信 API |
 | 企业微信消息 | `/tk_custom/msgtowx` | 企业微信应用消息/群机器人消息发送管理与推送记录查询 | MySQL、企业微信 API |
 | 金蝶快捷指令 | `/tk_custom/kingdeeMaintenance` | 面向运维人员的 ERP 常用诊断与受控只读/维护指令入口 | K3 WebAPI / SQL Server |

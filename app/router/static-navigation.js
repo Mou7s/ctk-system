@@ -113,7 +113,6 @@ export const staticNavigation = [
     page('/tk_custom/talent_pool', '人才库', 'i-lucide-brain', 'tk_custom:talent_pool:list', { menuId: 2095 }),
     page('/tk_custom/employmentSummary', '入离职汇总', 'i-lucide-user-round-check', 'tk_custom:employmentSummary:list', { menuId: 2228 }),
     page('/tk_custom/wecomAttendance', '考勤核算', 'i-lucide-clock', 'tk_custom:wecomAttendance:list', { menuId: 2277 }),
-    page('/tk_custom/attendance', 'ESD门禁记录', 'i-lucide-shield-check', 'tk_custom:attendance:list', { menuId: 2255 }),
     page('/tk_custom/wxuser', '企业微信通讯录', 'i-lucide-message-circle', 'tk_custom:wxuser:list', { menuId: 2043 }),
     page('/tk_custom/msgtowx', '企业微信消息', 'i-lucide-send', 'tk_custom:msgtowx:list', { menuId: 2068 }),
     page('/tk_custom/wfExport', '外发上锡导出', 'i-lucide-file-spreadsheet', 'tk_custom:others:list', { menuId: 2052 }),

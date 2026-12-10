@@ -72,7 +72,6 @@ export const freezeCustomerOutStock = (...args: any[]) => (tkApi as any).freezeC
 export const generatePasswords = (...args: any[]) => (tkApi as any).generatePasswords(...args);
 export const getActivity = (...args: any[]) => (tkApi as any).getActivity(...args);
 export const getAlbum = (...args: any[]) => (tkApi as any).getAlbum(...args);
-export const getAttendanceSummary = (...args: any[]) => (tkApi as any).getAttendanceSummary(...args);
 export const getAvlSuppliers = (...args: any[]) => (tkApi as any).getAvlSuppliers(...args);
 export const getCardNumber = (...args: any[]) => (tkApi as any).getCardNumber(...args);
 export const getData = (...args: any[]) => (tkApi as any).getData(...args);
@@ -165,7 +164,6 @@ export const incrementCount = (...args: any[]) => (tkApi as any).incrementCount(
 export const joinRoom = (...args: any[]) => (tkApi as any).joinRoom(...args);
 export const listActivity = (...args: any[]) => (tkApi as any).listActivity(...args);
 export const listAlbum = (...args: any[]) => (tkApi as any).listAlbum(...args);
-export const listAttendanceRecords = (...args: any[]) => (tkApi as any).listAttendanceRecords(...args);
 export const listCustomerOverdueAr = (...args: any[]) => (tkApi as any).listCustomerOverdueAr(...args);
 export const listCustomerOverdueArBills = (...args: any[]) => (tkApi as any).listCustomerOverdueArBills(...args);
 export const listDomesticQuotations = (...args: any[]) => (tkApi as any).listDomesticQuotations(...args);

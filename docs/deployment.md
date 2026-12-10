@@ -247,7 +247,6 @@ ATTENDANCE_COMPANY_TITLE=示例企业有限公司（制造中心）
   - 凭据：`NUXT_WECOM_CORP_ID`、`NUXT_WECOM_CORP_SECRET`、`NUXT_WECOM_CORP_SECRET_CONTACTS`（生产部署优先在数据库 `sys_config` 维护 `wx.work.corpId` 等键，环境变量仅作为兜底）。
   - 通知链接覆盖：`NUXT_QUOTATION_APP_INTERNAL_URL`（如 `http://localhost:3100`）、`NUXT_QUOTATION_APP_EXTERNAL_URL`（如 `https://your-domain.example.com`），用于报价审批等企微卡片跳转。
   - 通讯录自动同步：`NUXT_WECOM_AUTO_SYNC_ENABLED`（默认 `1`）、`NUXT_WECOM_AUTO_SYNC_INTERVAL_MS`（默认 `3600000`）、`NUXT_WECOM_AUTO_SYNC_INITIAL_DELAY_MS`（默认 `30000`）。
-- **外部考勤只读库（可选）**：`NUXT_ATTENDANCE_MYSQL_HOST` / `PORT` / `USER` / `PASSWORD` / `DATABASE`。
 - **IT 资产外源 SSH 只读采集（可选）**：`NUXT_LVDUN_SSH_HOST` / `PORT` / `USER` / `KEY_PATH`。
 - **厂区广播 Jukebox（可选）**：`NUXT_JUKEBOX_ENGINE_MODE=embedded`（已内嵌至 Nitro）、`NUXT_JUKEBOX_ENGINE_ENABLED`（本地默认 `0`，生产按需设 `1`）、`NUXT_JUKEBOX_VOLUME`、`NUXT_JUKEBOX_MEDIA_BACKUP_PATH`、`NUXT_JUKEBOX_STATE_PATH`。
 

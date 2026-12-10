@@ -68,11 +68,6 @@ export interface NitroServerConfig {
   jukeboxPulseServer: string
   jukeboxAudioUid: number | null
   jukeboxAudioGid: number | null
-  attendanceMysqlHost: string
-  attendanceMysqlPort: number
-  attendanceMysqlUser: string
-  attendanceMysqlPassword: string
-  attendanceMysqlDatabase: string
   lvdunSshHost: string
   lvdunSshPort: number
   lvdunSshUser: string
@@ -198,11 +193,6 @@ export function getNitroServerConfig(): NitroServerConfig {
     jukeboxPulseServer: String(env.NUXT_JUKEBOX_PULSE_SERVER || env.PULSE_SERVER || config.jukeboxPulseServer || ''),
     jukeboxAudioUid: asOptionalInt(env.NUXT_JUKEBOX_AUDIO_UID ?? config.jukeboxAudioUid),
     jukeboxAudioGid: asOptionalInt(env.NUXT_JUKEBOX_AUDIO_GID ?? config.jukeboxAudioGid),
-    attendanceMysqlHost: String(config.attendanceMysqlHost || env.NUXT_ATTENDANCE_MYSQL_HOST || ''),
-    attendanceMysqlPort: asNumber(config.attendanceMysqlPort || env.NUXT_ATTENDANCE_MYSQL_PORT, 3306),
-    attendanceMysqlUser: String(config.attendanceMysqlUser || env.NUXT_ATTENDANCE_MYSQL_USER || 'root'),
-    attendanceMysqlPassword: String(config.attendanceMysqlPassword || env.NUXT_ATTENDANCE_MYSQL_PASSWORD || ''),
-    attendanceMysqlDatabase: String(config.attendanceMysqlDatabase || env.NUXT_ATTENDANCE_MYSQL_DATABASE || ''),
     lvdunSshHost: String(config.lvdunSshHost || env.NUXT_LVDUN_SSH_HOST || ''),
     lvdunSshPort: asNumber(config.lvdunSshPort || env.NUXT_LVDUN_SSH_PORT, 22),
     lvdunSshUser: String(config.lvdunSshUser || env.NUXT_LVDUN_SSH_USER || 'administrator'),

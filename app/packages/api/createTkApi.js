@@ -34,7 +34,6 @@ import { createDomesticQuotationApi } from './modules/domesticQuotation.js';
 import { createSampleProgressApi } from './modules/sampleProgress.js';
 import { createSampleTestApi } from './modules/sampleTest.js';
 import { createNpiApi } from './modules/npi.js';
-import { createAttendanceApi } from './modules/attendance.js';
 import { createSupplierAccessApi } from './modules/supplierAccess.js';
 import { createOrganizationApi } from './modules/organization.js';
 import { createMaterialMasterApi } from './modules/materialMaster.js';
@@ -86,7 +85,6 @@ export function createTkApi(request) {
     ...createSampleProgressApi(request),
     ...createSampleTestApi(request),
     ...createNpiApi(request),
-    ...createAttendanceApi(request),
     ...createSupplierAccessApi(request),
     ...createOrganizationApi(request),
     ...createMaterialMasterApi(request),

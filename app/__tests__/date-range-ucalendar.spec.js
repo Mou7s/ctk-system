@@ -18,7 +18,6 @@ const MIGRATED_SITES = [
   'app/pages/tk_custom/exception/index.vue',
   'app/pages/monitor/logininfor/index.vue',
   'app/pages/system/config/index.vue',
-  'app/pages/tk_custom/attendance/index.vue',
   'app/pages/tk_custom/sampleProgress/index.vue',
   'app/pages/tk_custom/salesPriceTrend/index.vue',
   'app/pages/system/dict/index.vue',

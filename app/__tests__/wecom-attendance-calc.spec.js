@@ -4,12 +4,16 @@ import {
   analyzeGuardShift,
   analyzeWorkshopShift,
   applyHourlyWeekendSwap,
+  buildFallbackGroupWarningRecords,
   buildOfficeDayPunchDetails,
   classifyCalendarDay,
   clusterGuardShifts,
   clusterWorkshopShifts,
+  computeCappedTotalAttendDays,
+  computeOfficeRegularDays,
   countExpectedWorkdays,
   defaultFinanceGroupForWecomGroup,
+  detectExemptOffSaturdays,
   detectTemporaryOffSaturdays,
   formatOfficeExceptions,
   formatSpItemDuration,
@@ -18,6 +22,7 @@ import {
   reconcileOfficeLegacySixPunchRule,
   reconcileOfficeNoonEarlyPunch,
   resolveDayDivisor,
+  resolveFallbackGroupCandidates,
   resolveOfficeDayCalculation,
   upsertWecomAttendanceProfile,
 } from '../../server/utils/wecom-attendance-calc'
@@ -377,7 +382,7 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
     expect(analyzeGuardShift(dayMonthStart[1]).regularHours).toBe(12)
   })
 
-  it('reconciles pre-switch legacy 6-punch days for groups 22/23/28/29 without touching group 30', () => {
+  it('reconciles pre-switch legacy 6-punch days for groups 22/23/28/29 and group 30 (8-20 12h)', () => {
     const ymd = '2026-11-04'
     // Group 28: normal 07:50~17:53 day without evening overtime -> clears fake 2h absent and restores 8h
     const noOt = reconcileOfficeLegacySixPunchRule({
@@ -423,8 +428,43 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
     expect(withOt.rawWorkH).toBe(8)
     expect(withOt.workdayOtH).toBe(2)
 
-    // Group 30 (8-20 shift): must NOT reconcile
-    const group30 = reconcileOfficeLegacySixPunchRule({
+    // Group 30 (8-20 shift, 12h/day): reconciles under legacy group 18 (both weekday 10h and Saturday 3h)
+    const group30Full = reconcileOfficeLegacySixPunchRule({
+      ymd,
+      empGroupId: 30,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:50:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '20:05:00'), sch_checkin_time: ts(ymd, '20:00:00') },
+      ],
+      rawWorkH: 10,
+      stdWorkH: 10,
+    })
+    expect(group30Full.reconciled).toBe(true)
+    expect(group30Full.rawWorkH).toBe(12)
+    expect(group30Full.stdWorkH).toBe(12)
+    expect(formatOfficeExceptions(group30Full.exceptionInfos).status).toBe('正常')
+
+    const group30Sat = reconcileOfficeLegacySixPunchRule({
+      ymd: '2026-11-07',
+      empGroupId: 30,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts('2026-11-07', '07:55:00'), sch_checkin_time: ts('2026-11-07', '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts('2026-11-07', '20:02:00'), sch_checkin_time: ts('2026-11-07', '12:00:00') },
+      ],
+      rawWorkH: 3,
+      stdWorkH: 3,
+    })
+    expect(group30Sat.reconciled).toBe(true)
+    expect(group30Sat.rawWorkH).toBe(12)
+    expect(group30Sat.stdWorkH).toBe(12)
+
+    const group30Early = reconcileOfficeLegacySixPunchRule({
       ymd,
       empGroupId: 30,
       historicalRuleGroupId: 18,
@@ -432,15 +472,14 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
       exceptionInfos: [{ exception: 4, count: 1, duration: 7200 }],
       rawPunches: [
         { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:50:00'), sch_checkin_time: ts(ymd, '08:00:00') },
-        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:01:00'), sch_checkin_time: ts(ymd, '12:00:00') },
-        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '13:25:00'), sch_checkin_time: ts(ymd, '13:30:00') },
         { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:35:00'), sch_checkin_time: ts(ymd, '17:30:00') },
-        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '18:00:00'), sch_checkin_time: ts(ymd, '18:00:00') },
       ],
       rawWorkH: 8,
       stdWorkH: 10,
     })
-    expect(group30.reconciled).toBe(false)
+    expect(group30Early.reconciled).toBe(true)
+    expect(group30Early.rawWorkH).toBe(9.58)
+    expect(group30Early.stdWorkH).toBe(12)
   })
 
   it('keeps long day-shift overtime exits (>15.5h) and night-shift supper-to-exit (>9h) in the same shift', () => {
@@ -1294,5 +1333,926 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
     } finally {
       globalThis.useRuntimeConfig = prevRuntimeConfig
     }
+  })
+
+  it('aligns 月薪9.5小时 divisor to 8h to match 8h regular-hour cap', () => {
+    expect(resolveDayDivisor('月薪9.5小时', 28)).toBe(8)
+    expect(resolveDayDivisor('月薪9.5小时', 22)).toBe(8)
+    expect(resolveDayDivisor('月薪11小时', 32)).toBe(11)
+    expect(resolveDayDivisor('月薪', 30)).toBe(12)
+  })
+
+  it('recovers office regular hours when 外出 + noon missing punches cause rawWorkH=0', () => {
+    const ymd = '2026-11-20'
+    const base = {
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 2,
+      rawWorkH: 0,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [{ exception: 3, count: 2 }],
+      tripOutHours: 3.2,
+      ymd,
+    }
+
+    // Full-day punches 07:56~17:42 + 3.2h 外出 (missing noon punches) -> 8h regular
+    const fullDayOut = resolveOfficeDayCalculation({
+      ...base,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:56:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '12:00:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:42:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(fullDayOut.regH).toBe(8)
+    expect(fullDayOut.tripOutCovered).toBe(true)
+    expect(formatOfficeExceptions(fullDayOut.exceptionInfos).status).toBe('正常')
+
+    // Full-day punches with 15m morning late (08:15~17:35) + 3.2h 外出 -> 7.75h (preserves lateness)
+    const lateOut = resolveOfficeDayCalculation({
+      ...base,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '08:15:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:35:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(lateOut.regH).toBe(7.75)
+
+    // Morning-only punches (07:55~12:02) + 3.5h afternoon 外出 -> 4h + 3.5h = 7.5h
+    const halfDayOut = resolveOfficeDayCalculation({
+      ...base,
+      tripOutHours: 3.5,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:55:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:02:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+      ],
+    })
+    expect(halfDayOut.regH).toBe(7.5)
+
+    // Fallback to earliestSec/latestSec when rawPunches is empty
+    const fallbackOut = resolveOfficeDayCalculation({
+      ...base,
+      rawPunches: [],
+      earliestSec: 7 * 3600 + 58 * 60,
+      latestSec: 17 * 3600 + 35 * 60,
+    })
+    expect(fallbackOut.regH).toBe(8)
+  })
+
+  it('caps daily totalAttendDays at 1.0 day for 时薪/计件 independently of weekend swap', () => {
+    // 21 weekdays (8h each) + 4 weekend shifts (10.5h each = 42h) -> 25.00 days (not 26.25)
+    const fullWithWknd = [
+      ...Array.from({ length: 21 }, () => ({ regularHours: 8, weekendOvertimeHours: 0 })),
+      ...Array.from({ length: 4 }, () => ({ regularHours: 0, weekendOvertimeHours: 10.5 })),
+    ]
+    expect(computeCappedTotalAttendDays(fullWithWknd, 8)).toBe(25)
+
+    // 19 weekdays (8h each = 152h) + 1 weekend shift (11h):
+    // applyHourlyWeekendSwap fills 11h into regularHours (163h -> 20.38 regularDays),
+    // while capped totalAttendDays stays 19 + min(1, 11/8) = 20.00
+    const swapped = applyHourlyWeekendSwap({
+      financeGroup: '时薪',
+      shouldAttendDays: 21,
+      regularHours: 152,
+      weekdayOvertimeHours: 10,
+      weekendOvertimeHours: 11,
+      dayDivisor: 8,
+      swapWeekend: true,
+    })
+    expect(swapped.regularHours).toBe(163)
+    const preSwapDaily = [
+      ...Array.from({ length: 19 }, () => ({ regularHours: 8, weekendOvertimeHours: 0 })),
+      { regularHours: 0, weekendOvertimeHours: 11 },
+    ]
+    expect(computeCappedTotalAttendDays(preSwapDaily, 8)).toBe(20)
+
+    // Partial day (4h) counts as 0.50 day
+    expect(computeCappedTotalAttendDays([{ regularHours: 4, weekendOvertimeHours: 0 }], 8)).toBe(0.5)
+  })
+
+  it('calibrates office half-day 5h->4h, caps gid=25/legacy >8h to 8h, and reconciles legacy full-day Saturday', () => {
+    const ymd = '2026-11-14'
+    const base = {
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 2,
+      rawWorkH: 5,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [],
+      tripOutHours: 0,
+      ymd,
+    }
+
+    // 1. Morning-only punch (08:01~12:07) where WeCom returns 5h -> calibrated to 4h (0.50 day)
+    const amOnly = resolveOfficeDayCalculation({
+      ...base,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '08:01:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:07:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+      ],
+    })
+    expect(amOnly.regH).toBe(4)
+
+    // 2. Half-day unpaid leave (事假 4h) where WeCom returns 5h -> calibrated to 4h
+    const halfLeave = resolveOfficeDayCalculation({
+      ...base,
+      unpaidLeaveHours: 4,
+    })
+    expect(halfLeave.regH).toBe(4)
+
+    // 3. Half-day absent (旷工 4h) where WeCom returns 5h -> calibrated to 4h
+    const halfAbsent = resolveOfficeDayCalculation({
+      ...base,
+      exceptionInfos: [{ exception: 4, count: 1, duration: 4 * 3600 }],
+    })
+    expect(halfAbsent.regH).toBe(4)
+
+    // 4. gid=25 free shift (stdWorkH=0, rawWorkH=9) -> capped at 8h
+    const freeShift = resolveOfficeDayCalculation({
+      ...base,
+      empGroupId: 25,
+      rawWorkH: 9,
+      stdWorkH: 0,
+    })
+    expect(freeShift.regH).toBe(8)
+
+    // 5. Legacy pre-11-17 day (e.g. stdWorkH=10, rawWorkH=10 for 8h office group) -> capped at 8h
+    const legacy10h = resolveOfficeDayCalculation({
+      ...base,
+      empGroupId: 24,
+      rawWorkH: 10,
+      stdWorkH: 10,
+    })
+    expect(legacy10h.regH).toBe(8)
+
+    // 6. Legacy group 18 Saturday (stdWorkH=3) with full-day punches 07:59~17:33 -> reconciled to 8h
+    const satFull = reconcileOfficeLegacySixPunchRule({
+      ymd: '2026-11-07',
+      empGroupId: 22,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts('2026-11-07', '07:59:00'), sch_checkin_time: ts('2026-11-07', '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts('2026-11-07', '17:33:00'), sch_checkin_time: ts('2026-11-07', '12:00:00') },
+      ],
+      rawWorkH: 3,
+      stdWorkH: 3,
+    })
+    expect(satFull.reconciled).toBe(true)
+    expect(satFull.rawWorkH).toBe(8)
+    expect(satFull.stdWorkH).toBe(8)
+
+    // 7. Legacy group 18 Saturday (stdWorkH=3) with half-day punches only -> NOT overridden
+    const satHalf = reconcileOfficeLegacySixPunchRule({
+      ymd: '2026-11-07',
+      empGroupId: 23,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts('2026-11-07', '07:59:00'), sch_checkin_time: ts('2026-11-07', '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts('2026-11-07', '12:02:00'), sch_checkin_time: ts('2026-11-07', '12:00:00') },
+      ],
+      rawWorkH: 3,
+      stdWorkH: 3,
+    })
+    expect(satHalf.reconciled).toBe(false)
+  })
+
+  it('deducts only office public/median off-Saturdays for exempt staff without deducting all rotating Saturdays', () => {
+    const sats = ['2026-11-07', '2026-11-14', '2026-11-21', '2026-11-28']
+    const makeDay = (ymd, checkinCount) => ({
+      base_info: { date: ts(ymd, '00:00:00'), day_type: 0 },
+      summary_info: { checkin_count: checkinCount },
+      sp_items: [],
+    })
+
+    const officeEmployees = [
+      { userid: 'emp_001', groupid: 22, isExempt: false },
+      { userid: 'emp_002', groupid: 22, isExempt: false },
+      { userid: 'emp_003', groupid: 22, isExempt: false },
+      { userid: 'emp_004', groupid: 24, isExempt: false },
+      { userid: 'emp_005', groupid: 22, isExempt: true },
+    ]
+
+    // Case A: Rotating Saturdays (each of 4 staff takes 1 different Saturday off -> all 4 in autoOffSaturdays)
+    // Exempt staff should deduct 1 Saturday (median=1 -> 24 days), NOT all 4 (21 days)!
+    const rotatingMap = new Map([
+      ['emp_001', sats.map((d, i) => makeDay(d, i === 0 ? 0 : 4))],
+      ['emp_002', sats.map((d, i) => makeDay(d, i === 1 ? 0 : 4))],
+      ['emp_003', sats.map((d, i) => makeDay(d, i === 2 ? 0 : 4))],
+      ['emp_004', sats.map((d, i) => makeDay(d, i === 3 ? 0 : 4))],
+      ['emp_005', sats.map((d) => makeDay(d, 0))],
+    ])
+    const autoRotating = detectTemporaryOffSaturdays({
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+      officeEmployees,
+      daydataByUser: rotatingMap,
+    })
+    expect(autoRotating.size).toBe(4)
+    const exemptRotating = detectExemptOffSaturdays({
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+      officeEmployees,
+      daydataByUser: rotatingMap,
+      autoOffSaturdays: autoRotating,
+    })
+    expect(exemptRotating.size).toBe(1)
+
+    // Case B: 1 company-wide public off-Saturday (11-14: 4/4 = 100% off) + 1 minor rotating Saturday (11-07: 1/4 = 25% off)
+    const publicMap = new Map([
+      ['emp_001', [makeDay(sats[0], 0), makeDay(sats[1], 0), makeDay(sats[2], 4), makeDay(sats[3], 4)]],
+      ['emp_002', [makeDay(sats[0], 4), makeDay(sats[1], 0), makeDay(sats[2], 4), makeDay(sats[3], 4)]],
+      ['emp_003', [makeDay(sats[0], 4), makeDay(sats[1], 0), makeDay(sats[2], 4), makeDay(sats[3], 4)]],
+      ['emp_004', [makeDay(sats[0], 4), makeDay(sats[1], 0), makeDay(sats[2], 4), makeDay(sats[3], 4)]],
+      ['emp_005', sats.map((d) => makeDay(d, 0))],
+    ])
+    const exemptPublic = detectExemptOffSaturdays({
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+      officeEmployees,
+      daydataByUser: publicMap,
+    })
+    expect([...exemptPublic]).toEqual(['2026-11-14'])
+  })
+
+  it('merges guard night-shift patrol/handover punches (>4.5h gap) into one full 12h night shift', () => {
+    // Night shift 19:05 -> 20:00 -> 03:00 (7h gap!) -> 05:08 -> 07:30, followed by next night 19:08 -> 07:30
+    const patrolShifts = clusterGuardShifts([
+      ts('2026-11-01', '19:05:00'),
+      ts('2026-11-01', '20:00:00'),
+      ts('2026-11-02', '03:00:00'),
+      ts('2026-11-02', '05:08:00'),
+      ts('2026-11-02', '07:30:00'),
+      ts('2026-11-02', '19:08:00'),
+      ts('2026-11-03', '07:30:00'),
+    ], '2026-11-01')
+    expect(patrolShifts).toHaveLength(2)
+    expect(patrolShifts[0]).toHaveLength(5)
+    expect(patrolShifts[1]).toHaveLength(2)
+
+    const n1 = analyzeGuardShift(patrolShifts[0])
+    expect(n1.shiftType).toBe('保安夜班')
+    expect(n1.regularHours).toBe(12)
+    expect(n1.nightAllowance).toBe(1)
+  })
+
+  it('rounds gid=23 regularDays per day and emits warnings for active groupid=18 staff with real punches', () => {
+    // 1. gid=23: 21 weekdays (8h) + 3 half-Saturdays (3h each: 3/8=0.375 -> 0.38 * 3 = 1.14) => 22.14
+    const dailyHrs = [...Array.from({ length: 21 }, () => 8), 3, 3, 3]
+    expect(computeOfficeRegularDays(dailyHrs, 8, 23)).toBe(22.14)
+    expect(computeOfficeRegularDays(dailyHrs, 8, 22)).toBe(22.13)
+
+    // 2. groupid=18 active staff warning records
+    const candidates = [
+      {
+        userid: 'emp_fallback_01',
+        employeeCode: 'T001',
+        name: '测试员工A',
+        dept: '行政部',
+        groupid: 18,
+        groupName: '通用',
+        financeGroup: '月薪',
+        profileRemark: '',
+      },
+      {
+        userid: 'emp_fallback_02',
+        employeeCode: 'T002',
+        name: '测试员工B',
+        dept: '行政部',
+        groupid: 18,
+        groupName: '通用',
+        financeGroup: '月薪',
+        profileRemark: '',
+      },
+    ]
+    const punchesByUser = new Map([
+      ['emp_fallback_01', [
+        ts('2026-11-02', '07:55:00'),
+        ts('2026-11-02', '17:35:00'),
+        ts('2026-11-03', '07:58:00'),
+        ts('2026-11-03', '17:32:00'),
+      ]],
+      ['emp_fallback_02', []], // 0 punches -> should not emit warning
+    ])
+
+    const { employees, anomalies } = buildFallbackGroupWarningRecords({
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+      candidates,
+      punchesByUser,
+    })
+    expect(employees).toHaveLength(1)
+    expect(employees[0].userid).toBe('emp_fallback_01')
+    expect(employees[0].anomalyDays).toBe(2)
+    expect(employees[0].profileRemark).toContain('默认通用组(18)')
+    expect(employees[0].profileRemark).toContain('2天4次')
+
+    expect(anomalies).toHaveLength(1)
+    expect(anomalies[0].userid).toBe('emp_fallback_01')
+    expect(anomalies[0].status).toBe('考勤组未配置(默认18组)')
+    expect(anomalies[0].missingSlotsText).toContain('请HR调整企微考勤组')
+    expect(anomalies[0].date).toBe('2026-11-03')
+  })
+
+  it('resolves groupid=18 fallback candidates via party_id=["1"] without misclassifying other groups under scope="office"', () => {
+    const groups = [
+      { groupid: 18, groupname: '通用', range: { party_id: ['1'], userid: [], tagid: [] } },
+      { groupid: 22, groupname: '办公室', range: { userid: ['emp_office_01'] } },
+      { groupid: 31, groupname: '保安', range: { userid: ['emp_guard_01'] } },
+      { groupid: 33, groupname: '生产车间', range: { userid: ['emp_ws_01'] } },
+    ]
+    const userMap = new Map([
+      ['emp_office_01', { name: '测试员工甲', dept: '财务部', deptIds: [1, 10], active: true }],
+      ['emp_guard_01', { name: '测试员工乙', dept: '安保部', deptIds: [1, 11], active: true }],
+      ['emp_ws_01', { name: '测试员工丙', dept: '生产部', deptIds: [1, 12], active: true }],
+      ['emp_unassigned_01', { name: '测试员工丁', dept: '销售部', deptIds: [1, 13], active: true }],
+      ['emp_inactive_01', { name: '测试离职员', dept: '销售部', deptIds: [1, 13], active: false }],
+    ])
+    const profileMap = new Map()
+
+    // scope='all': only active unassigned user enters fallbackCandidates
+    const allCands = resolveFallbackGroupCandidates({ groups, userMap, profileMap, scope: 'all' })
+    expect(allCands.map((c) => c.userid)).toEqual(['emp_unassigned_01'])
+    expect(allCands[0].groupid).toBe(18)
+
+    // scope='office': workshop & guard users are STILL excluded (not mistaken for group 18)
+    const officeCands = resolveFallbackGroupCandidates({ groups, userMap, profileMap, scope: 'office' })
+    expect(officeCands.map((c) => c.userid)).toEqual(['emp_unassigned_01'])
+
+    // scope='workshop': returns empty
+    expect(resolveFallbackGroupCandidates({ groups, userMap, profileMap, scope: 'workshop' })).toEqual([])
+
+    // Specific non-root partyid=['20'] matches only dept 20
+    const scopedGroups = [
+      { groupid: 18, groupname: '通用', range: { partyid: ['20'], userid: [] } },
+    ]
+    const deptUserMap = new Map([
+      ['emp_d20', { name: '测试员工戊', dept: '测试部A', deptIds: [20], active: true }],
+      ['emp_d30', { name: '测试员工己', dept: '测试部B', deptIds: [30], active: true }],
+    ])
+    const deptCands = resolveFallbackGroupCandidates({ groups: scopedGroups, userMap: deptUserMap, profileMap, scope: 'all' })
+    expect(deptCands.map((c) => c.userid)).toEqual(['emp_d20'])
+  })
+
+  it('skips 0.5h supper deduction for workshop night shifts starting >=23:30 while keeping normal 19:50 night shift supper deduction (A1)', () => {
+    // Late-start night shift 23:46 -> next 08:01 (8.25h): started after 23:30 supper window -> 0h meal deduct -> 8.0h regular
+    const lateNight1 = analyzeWorkshopShift(33, [ts('2026-11-09', '23:46:00'), ts('2026-11-10', '08:01:00')], {
+      financeGroup: '时薪',
+    })
+    expect(lateNight1.shiftType).toBe('夜班')
+    expect(lateNight1.rawHours).toBe(8.25)
+    expect(lateNight1.regularHours).toBe(8)
+    expect(lateNight1.weekdayOvertimeHours).toBe(0)
+
+    // Late-start night shift 23:56 -> next 08:01 (8.08h): no supper deduction -> 8.0h regular (not 7.5h)
+    const lateNight2 = analyzeWorkshopShift(33, [ts('2026-11-09', '23:56:00'), ts('2026-11-10', '08:01:00')], {
+      financeGroup: '时薪',
+    })
+    expect(lateNight2.rawHours).toBe(8.08)
+    expect(lateNight2.regularHours).toBe(8)
+
+    // Boundary 23:30:00 -> next 08:00:00: no supper deduction -> 8.5h raw
+    const boundaryNight = analyzeWorkshopShift(33, [ts('2026-11-09', '23:30:00'), ts('2026-11-10', '08:00:00')], {
+      financeGroup: '时薪',
+    })
+    expect(boundaryNight.rawHours).toBe(8.5)
+    expect(boundaryNight.regularHours).toBe(8)
+    expect(boundaryNight.weekdayOvertimeHours).toBe(0.5)
+
+    // Normal night shift 19:50 -> next 08:00: still deducts 0.5h supper -> 11.5h raw (8h reg + 3.5h OT)
+    const normalNight = analyzeWorkshopShift(33, [ts('2026-11-09', '19:50:00'), ts('2026-11-10', '08:00:00')], {
+      financeGroup: '时薪',
+    })
+    expect(normalNight.rawHours).toBe(11.5)
+    expect(normalNight.regularHours).toBe(8)
+    expect(normalNight.weekdayOvertimeHours).toBe(3.5)
+    expect(normalNight.nightAllowance).toBe(1)
+  })
+
+  it('caps workshop totalAttendDays per shift only for >=2 genuine (>=4h, non-异常跨夜) same-day shifts (A2)', () => {
+    // Same-day independent shifts: day shift 7.5h + night shift 8h => 0.9375 + 1.0 = 1.94 days
+    const sameDayDoubleShift = [
+      { date: '2026-11-18', shiftType: '白班', regularHours: 7.5, weekendOvertimeHours: 0 },
+      { date: '2026-11-18', shiftType: '夜班', regularHours: 8, weekendOvertimeHours: 0 },
+    ]
+    expect(computeCappedTotalAttendDays(sameDayDoubleShift, 8)).toBe(1.94)
+
+    // Same-day 4.5h day shift + 8h night shift + weekend single shift 11.5h => 0.5625 + 1 + 1 = 2.56 days
+    const mixedShifts = [
+      { date: '2026-11-16', shiftType: '白班', regularHours: 4.5, weekendOvertimeHours: 0 },
+      { date: '2026-11-16', shiftType: '夜班', regularHours: 8, weekendOvertimeHours: 0 },
+      { date: '2026-11-21', shiftType: '白班', regularHours: 0, weekendOvertimeHours: 11.5 },
+    ]
+    expect(computeCappedTotalAttendDays(mixedShifts, 8)).toBe(2.56)
+
+    // 异常跨夜 + 夜班 on the same date must NOT split -> capped at 1.00 day
+    expect(computeCappedTotalAttendDays([
+      { date: '2026-11-05', shiftType: '异常跨夜', regularHours: 1, weekendOvertimeHours: 0 },
+      { date: '2026-11-05', shiftType: '夜班', regularHours: 8, weekendOvertimeHours: 0 },
+    ], 8)).toBe(1)
+    expect(computeCappedTotalAttendDays([
+      { date: '2026-11-04', shiftType: '异常跨夜', regularHours: 8, weekendOvertimeHours: 0 },
+      { date: '2026-11-04', shiftType: '夜班', regularHours: 8, weekendOvertimeHours: 0 },
+    ], 8)).toBe(1)
+
+    // Short day fragment (<4h) + 夜班 on the same date must NOT split -> capped at 1.00 day
+    expect(computeCappedTotalAttendDays([
+      { date: '2026-11-10', shiftType: '白班', regularHours: 2.5, weekendOvertimeHours: 0 },
+      { date: '2026-11-10', shiftType: '夜班', regularHours: 8, weekendOvertimeHours: 0 },
+    ], 8)).toBe(1)
+  })
+
+  it('caps office workday regular hours at targetStdH minus unpaid/partial-comp leave hours (A3)', () => {
+    const base = {
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 4,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [],
+      tripOutHours: 0,
+      ymd: '2026-11-18',
+    }
+
+    // 事假 1h with rawWorkH=8h -> capped to 7h
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 8, unpaidLeaveHours: 1 }).regH).toBe(7)
+    // 事假 2.5h with rawWorkH=7h -> capped to 5.5h
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 7, unpaidLeaveHours: 2.5 }).regH).toBe(5.5)
+    // 病假 4h with afternoon overtime rawWorkH=6h -> capped to 4h
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 6, unpaidLeaveHours: 4 }).regH).toBe(4)
+    // 事假 1h with short rawWorkH=3h -> remains 3h (cap does not subtract from rawWorkH)
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 3, unpaidLeaveHours: 1 }).regH).toBe(3)
+    // Partial-day 调休假 4h with afternoon overtime rawWorkH=8h -> capped to 4h
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 8, compLeaveHours: 4 }).regH).toBe(4)
+    // Full-day 调休假 8h: 0 punches stays 0h; if actually worked 8h, not mis-zeroed
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 0, compLeaveHours: 8 }).regH).toBe(0)
+    expect(resolveOfficeDayCalculation({ ...base, rawWorkH: 8, compLeaveHours: 8 }).regH).toBe(8)
+  })
+
+  it('recovers full office regular hours when rawWorkH>0 is lowered by noon missing punches covered by 外出 only, not 出差 (A5)', () => {
+    expect(formatSpItemDuration({ type: 4, name: '外出', count: 1, duration: 5400, time_type: 1 }).isOut).toBe(true)
+    expect(formatSpItemDuration({ type: 3, name: '出差', count: 1, duration: 21600, time_type: 0 }, 8).isOut).toBe(false)
+
+    const ymd = '2026-11-23'
+    const base = {
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 3,
+      rawWorkH: 5,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      tripOutHours: 1.5,
+      outHours: 1.5,
+      ymd,
+    }
+
+    // Full-day punches 07:55~17:35 + rawWorkH=5h + 外出 1.5h -> 8h (not 6.5h)
+    const fullSpan = resolveOfficeDayCalculation({
+      ...base,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:55:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '12:00:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:35:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(fullSpan.regH).toBe(8)
+
+    // Preserves genuine 15m morning lateness (08:15~17:35) -> 7.75h
+    const withLate = resolveOfficeDayCalculation({
+      ...base,
+      rawWorkH: 4.75,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '08:15:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:35:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(withLate.regH).toBe(7.75)
+
+    // Morning-only punches (07:55~12:02) + rawWorkH=4h + 外出 1.5h -> 5.5h (not inflated to 8h)
+    const amOnly = resolveOfficeDayCalculation({
+      ...base,
+      rawWorkH: 4,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:55:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:02:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+      ],
+    })
+    expect(amOnly.regH).toBe(5.5)
+
+    // Partial 出差 0.25d (2h, outHours=0) + rawWorkH=5h + full-day punches 07:57/12:06/21:15 -> stays 7h (NOT inflated to 8h)
+    const partialTrip = resolveOfficeDayCalculation({
+      ...base,
+      rawWorkH: 5,
+      tripOutHours: 2,
+      outHours: 0,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:57:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:06:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '21:15:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(partialTrip.regH).toBe(7)
+
+    // Business trip return day (0.73d = 5.84h, 0 punches) remains untouched
+    const tripReturn = resolveOfficeDayCalculation({
+      ...base,
+      checkinCount: 0,
+      rawWorkH: 0,
+      tripOutHours: 5.84,
+      outHours: 0,
+      rawPunches: [],
+    })
+    expect(tripReturn.regH).toBe(5.84)
+  })
+
+  it('splits guard midday handover punch from evening night-shift start so overnight patrol punches stay intact', () => {
+    // Case 1: Single midday punch (13:00) followed by night shift 19:03 -> 03:00 -> 05:10 -> 07:30
+    const singleMidday = clusterGuardShifts([
+      ts('2026-11-09', '13:00:00'),
+      ts('2026-11-09', '19:03:00'),
+      ts('2026-11-10', '03:00:00'),
+      ts('2026-11-10', '05:10:00'),
+      ts('2026-11-10', '07:30:00'),
+    ], '2026-11-01')
+    expect(singleMidday).toHaveLength(2)
+    expect(singleMidday[0]).toHaveLength(1)
+    expect(singleMidday[1]).toHaveLength(4)
+    const night1 = analyzeGuardShift(singleMidday[1])
+    expect(night1.shiftType).toBe('保安夜班')
+    expect(night1.regularHours).toBe(12)
+    expect(night1.nightAllowance).toBe(1)
+
+    // Case 2: Midday two punches (12:40 / 15:27) followed by night shift 19:06 -> 03:00 -> 05:10 -> 07:30
+    const doubleMidday = clusterGuardShifts([
+      ts('2026-11-02', '12:40:00'),
+      ts('2026-11-02', '15:27:00'),
+      ts('2026-11-02', '19:06:00'),
+      ts('2026-11-03', '03:00:00'),
+      ts('2026-11-03', '05:10:00'),
+      ts('2026-11-03', '07:30:00'),
+    ], '2026-11-01')
+    expect(doubleMidday).toHaveLength(2)
+    expect(doubleMidday[0]).toHaveLength(2)
+    expect(doubleMidday[1]).toHaveLength(4)
+    const night2 = analyzeGuardShift(doubleMidday[1])
+    expect(night2.shiftType).toBe('保安夜班')
+    expect(night2.regularHours).toBe(12)
+    expect(night2.nightAllowance).toBe(1)
+
+    // Case 3: Genuine afternoon half-shift (13:30~19:30) followed by next-day full day shift (07:15~19:30) is NOT split
+    const genuineAfternoon = clusterGuardShifts([
+      ts('2026-11-05', '13:30:00'),
+      ts('2026-11-05', '19:30:00'),
+      ts('2026-11-06', '07:15:00'),
+      ts('2026-11-06', '19:30:00'),
+    ], '2026-11-01')
+    expect(genuineAfternoon).toHaveLength(2)
+    expect(analyzeGuardShift(genuineAfternoon[0]).shiftType).toBe('保安转班')
+    expect(analyzeGuardShift(genuineAfternoon[0]).regularHours).toBe(6)
+    expect(analyzeGuardShift(genuineAfternoon[1]).shiftType).toBe('保安白班')
+    expect(analyzeGuardShift(genuineAfternoon[1]).regularHours).toBe(12)
+  })
+
+  it('reconciles A4 legacy group-18 afternoon pseudo-late, non-foreign-trade Saturday morning 4h, approved buka recovery, and 4-punch afternoon pseudo-late', () => {
+    const ymd = '2026-11-05'
+
+    // 1. Legacy group 18 -> group 28: afternoon pseudo-late (14:55) with normal morning/evening restores 8h + 2h OT
+    const g28PseudoLate = reconcileOfficeLegacySixPunchRule({
+      ymd,
+      empGroupId: 28,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [{ exception: 1, count: 1, duration: 85 * 60 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:55:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:28:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '14:55:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '17:45:00'), sch_checkin_time: ts(ymd, '18:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '20:06:00'), sch_checkin_time: ts(ymd, '20:00:00') },
+      ],
+      rawWorkH: 9,
+      stdWorkH: 10,
+    })
+    expect(g28PseudoLate.reconciled).toBe(true)
+    expect(g28PseudoLate.rawWorkH).toBe(8)
+    expect(g28PseudoLate.workdayOtH).toBe(2)
+    expect(formatOfficeExceptions(g28PseudoLate.exceptionInfos).status).toBe('正常')
+
+    // 2. Legacy group 18 -> group 28: preserves real morning late (08:06) & real evening early (17:15) while ignoring afternoon pseudo-late
+    const g28RealLateEarly = reconcileOfficeLegacySixPunchRule({
+      ymd,
+      empGroupId: 28,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '08:06:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:25:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '14:55:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:15:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '18:00:00'), sch_checkin_time: ts(ymd, '18:00:00') },
+        { checkin_type: '下班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '20:00:00'), sch_checkin_time: ts(ymd, '20:00:00') },
+      ],
+      rawWorkH: 6,
+      stdWorkH: 10,
+    })
+    expect(g28RealLateEarly.reconciled).toBe(true)
+    expect(g28RealLateEarly.rawWorkH).toBe(7.65)
+    const realEx = formatOfficeExceptions(g28RealLateEarly.exceptionInfos)
+    expect(realEx.lateMinutes).toBe(6)
+    expect(realEx.earlyMinutes).toBe(15)
+
+    // 3. Legacy group 18 Saturday (stdWorkH=3) -> group 28 morning half-day (07:59~12:04) restores 4h instead of 3h cap
+    const g28SatMorning = reconcileOfficeLegacySixPunchRule({
+      ymd: '2026-11-07',
+      empGroupId: 28,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts('2026-11-07', '07:59:00'), sch_checkin_time: ts('2026-11-07', '09:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts('2026-11-07', '12:04:00'), sch_checkin_time: ts('2026-11-07', '12:00:00') },
+      ],
+      rawWorkH: 5,
+      stdWorkH: 3,
+    })
+    expect(g28SatMorning.reconciled).toBe(true)
+    expect(g28SatMorning.rawWorkH).toBe(4)
+    expect(g28SatMorning.stdWorkH).toBe(8)
+    expect(formatOfficeExceptions(g28SatMorning.exceptionInfos).status).toBe('正常')
+
+    const baseOffice = {
+      empGroupId: 24,
+      financeGroup: '月薪加班',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 4,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      tripOutHours: 0,
+      outHours: 0,
+      annualLeaveHours: 0,
+      unpaidLeaveHours: 0,
+      compLeaveHours: 0,
+      ymd,
+    }
+
+    // 4. Approved buka covering single missing noon punch with full morning+evening span -> restores 8h & clears missing flag
+    const bukaRecovered = resolveOfficeDayCalculation({
+      ...baseOffice,
+      checkinCount: 3,
+      rawWorkH: 5,
+      bukaCount: 1,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '08:00:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:11:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:33:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(bukaRecovered.regH).toBe(8)
+    expect(formatOfficeExceptions(bukaRecovered.exceptionInfos).status).toBe('正常')
+
+    // 5. Same missing punch WITHOUT buka approval -> stays 5h with missing flag
+    const noBuka = resolveOfficeDayCalculation({
+      ...baseOffice,
+      checkinCount: 3,
+      rawWorkH: 5,
+      bukaCount: 0,
+      exceptionInfos: [{ exception: 3, count: 1 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '08:00:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:11:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:33:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(noBuka.regH).toBe(5)
+    expect(formatOfficeExceptions(noBuka.exceptionInfos).status).toBe('缺卡1次')
+
+    // 6. Group 24/22 4-punch afternoon pseudo-late (15:46 / 16:45) with full morning+lunch+evening punches -> restores 8h
+    const pmPseudoLate = resolveOfficeDayCalculation({
+      ...baseOffice,
+      rawWorkH: 6,
+      exceptionInfos: [{ exception: 1, count: 1, duration: 195 * 60 }],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:45:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:25:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '16:45:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:35:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+      ],
+    })
+    expect(pmPseudoLate.regH).toBe(8)
+
+    // 7. Short office punch span (<0.5h, e.g. 11:43~12:08) with WeCom rounded 1h -> zeroed to 0h
+    const shortStay = resolveOfficeDayCalculation({
+      ...baseOffice,
+      checkinCount: 2,
+      rawWorkH: 1,
+      exceptionInfos: [
+        { exception: 1, count: 1, duration: 223 * 60 },
+        { exception: 4, count: 1, duration: 4 * 3600 },
+      ],
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '时间异常', checkin_time: ts(ymd, '11:43:28'), sch_checkin_time: ts(ymd, '08:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:08:10'), sch_checkin_time: ts(ymd, '12:00:00') },
+      ],
+    })
+    expect(shortStay.regH).toBe(0)
+  })
+
+  it('credits foreign-trade group (gid=23) return-day business trips (>=0.5 std day) as full day without affecting other groups, outings, or short trips', () => {
+    const baseTripDay = {
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 0,
+      rawWorkH: 0,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [{ exception: 4, count: 1, duration: 8 * 3600 }],
+      annualLeaveHours: 0,
+      unpaidLeaveHours: 0,
+      compLeaveHours: 0,
+      ymd: '2026-11-18',
+    }
+
+    // 1. Foreign-trade group (gid=23) workday return-day business trip 0.73d (5.84h >= 4h) -> credited as full 8h
+    const g23ReturnDay = resolveOfficeDayCalculation({
+      ...baseTripDay,
+      empGroupId: 23,
+      tripOutHours: 5.84,
+      outHours: 0,
+    })
+    expect(g23ReturnDay.regH).toBe(8)
+    expect(g23ReturnDay.tripOutCovered).toBe(true)
+    expect(formatOfficeExceptions(g23ReturnDay.exceptionInfos).status).toBe('正常')
+
+    // 2. Non-foreign-trade group (gid=29) with identical 0.73d (5.84h) business trip -> stays 5.84h
+    const nonG23Trip = resolveOfficeDayCalculation({
+      ...baseTripDay,
+      empGroupId: 29,
+      tripOutHours: 5.84,
+      outHours: 0,
+    })
+    expect(nonG23Trip.regH).toBe(5.84)
+
+    // 3. Foreign-trade group (gid=23) short business trip 0.25d (2h < 4h) -> stays 2h (not rounded up to 8h)
+    const g23ShortTrip = resolveOfficeDayCalculation({
+      ...baseTripDay,
+      empGroupId: 23,
+      tripOutHours: 2,
+      outHours: 0,
+    })
+    expect(g23ShortTrip.regH).toBe(2)
+
+    // 4. Foreign-trade group (gid=23) outing (外出 5.84h, not 出差) -> stays 5.84h
+    const g23Outing = resolveOfficeDayCalculation({
+      ...baseTripDay,
+      empGroupId: 23,
+      tripOutHours: 5.84,
+      outHours: 5.84,
+    })
+    expect(g23Outing.regH).toBe(5.84)
+
+    // 5. Foreign-trade group (gid=23) with unpaid leave on the same day -> does not round up to full 8h
+    const g23WithUnpaidLeave = resolveOfficeDayCalculation({
+      ...baseTripDay,
+      empGroupId: 23,
+      tripOutHours: 5.84,
+      outHours: 0,
+      unpaidLeaveHours: 4,
+    })
+    expect(g23WithUnpaidLeave.regH).toBe(4)
+
+    // 6. Foreign-trade group (gid=23) on rest day (dayType=1) -> 0h regular
+    const g23RestDay = resolveOfficeDayCalculation({
+      ...baseTripDay,
+      empGroupId: 23,
+      dayType: 1,
+      tripOutHours: 5.84,
+      outHours: 0,
+    })
+    expect(g23RestDay.regH).toBe(0)
+  })
+
+  it('deducts [12:00, 13:30] lunch break for gid=25 foreign-trade free shift when punches span lunch', () => {
+    const ymd = '2026-11-25'
+    const baseFree = {
+      empGroupId: 25,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 2,
+      rawWorkH: 9,
+      stdWorkH: 0,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [],
+      tripOutHours: 0,
+      ymd,
+    }
+
+    // 1. Full weekday 09:30~18:30 (raw 9h) -> deducts 1.5h lunch -> 7.5h
+    const fullDay = resolveOfficeDayCalculation({
+      ...baseFree,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '09:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '18:30:00') },
+      ],
+    })
+    expect(fullDay.regH).toBe(7.5)
+
+    // 2. Saturday morning 09:00~12:00 (raw 3h, does not span lunch) -> stays 3h
+    const satMorning = resolveOfficeDayCalculation({
+      ...baseFree,
+      rawWorkH: 3,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '09:00:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:00:00') },
+      ],
+    })
+    expect(satMorning.regH).toBe(3)
+
+    // 3. Weekday 10:30~18:30 (raw 8h) + 1h unpaid leave -> deducts 1.5h lunch -> 6.5h (within 8-1=7h cap)
+    const partialLeave = resolveOfficeDayCalculation({
+      ...baseFree,
+      rawWorkH: 8,
+      unpaidLeaveHours: 1,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '10:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '18:30:00') },
+      ],
+    })
+    expect(partialLeave.regH).toBe(6.5)
+
+    // 4. Legacy fixed-schedule day (stdWorkH=8) -> does NOT double-deduct lunch
+    const legacyFixed = resolveOfficeDayCalculation({
+      ...baseFree,
+      rawWorkH: 8,
+      stdWorkH: 8,
+      rawPunches: [
+        { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '09:30:00') },
+        { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '18:30:00') },
+      ],
+    })
+    expect(legacyFixed.regH).toBe(8)
   })
 })
