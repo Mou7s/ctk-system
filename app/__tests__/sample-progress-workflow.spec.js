@@ -184,6 +184,7 @@ describe('sampleProgressWorkflow pure calculations', () => {
     expect(getAllowedTransitions({ id: 2, sampleSource: 'outsource', workflowStage: 'done' }, merchOnlyScope).canRework).toBe(false)
     expect(getAllowedTransitions({ id: 2, sampleSource: 'outsource', workflowStage: 'cancelled' }, fullScope)).toEqual({
       canSubmit: false,
+      canMerchAssignPurchase: false,
       canPurchaseSubmit: false,
       canMerchSubmit: false,
       canQcSubmit: false,

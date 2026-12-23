@@ -256,11 +256,11 @@
                     {{ row.original.sampleNo || `#${row.original.id}` }}
                   </button>
                   <UBadge
-                    :color="row.original.sampleSource === 'inhouse' ? 'info' : 'warning'"
+                    :color="row.original.sampleSource === 'inhouse' ? 'info' : (row.original.sampleSource === 'outsource' ? 'warning' : 'neutral')"
                     variant="soft"
                     size="xs"
                   >
-                    {{ getSampleSourceLabel(row.original.sampleSource) }}
+                    {{ row.original.sampleSource ? getSampleSourceLabel(row.original.sampleSource) : '待定' }}
                   </UBadge>
                   <UBadge
                     v-if="Number(row.original.roundNo || 1) > 1"
@@ -412,11 +412,21 @@
               </div>
             </template>
 
-            <!-- 6. 管控阶段 -->
+            <!-- 6. 管控阶段与可视化流程进度 -->
             <template #workflowStage-cell="{ row }">
-              <UBadge :color="stageMetaOf(row.original).color" variant="soft" size="sm">
-                {{ stageMetaOf(row.original).label }}
-              </UBadge>
+              <div class="space-y-1.5">
+                <UBadge :color="stageMetaOf(row.original).color" variant="soft" size="sm">
+                  {{ stageMetaOf(row.original).label }}
+                </UBadge>
+                <div class="flex items-center gap-1" :title="workflowProgressTooltip(row.original)">
+                  <span
+                    v-for="step in workflowStepsOf(row.original)"
+                    :key="step.key"
+                    class="h-1.5 flex-1 rounded-full transition-colors"
+                    :class="stepBarClass(step.state)"
+                  />
+                </div>
+              </div>
             </template>
 
             <!-- 7. 操作列（与外贸报价单统一：按角色/阶段显示主按钮 + 查看 + 更多菜单收起删除） -->
@@ -575,6 +585,7 @@
 import { useTkListQuery } from '@ctk-system/composables'
 import {
   DEFAULT_RESTRICTED_SCOPE,
+  buildWorkflowSteps,
   computeOnTimeStatus,
   getAllowedTransitions,
   getAvailableTabs,
@@ -808,6 +819,25 @@ const canCreateWorkflowSample = computed(() => (
 
 function stageMetaOf(row) {
   return getWorkflowStageMeta(row?.workflowStage)
+}
+
+function workflowStepsOf(row) {
+  return buildWorkflowSteps(row)
+}
+
+function stepBarClass(state) {
+  if (state === 'completed') return 'bg-emerald-500'
+  if (state === 'active') return 'bg-primary'
+  if (state === 'rework') return 'bg-error'
+  if (state === 'skipped') return 'bg-muted/40'
+  if (state === 'cancelled') return 'bg-muted/30'
+  return 'bg-muted/60'
+}
+
+function workflowProgressTooltip(row) {
+  return buildWorkflowSteps(row)
+    .map((s) => `${s.title}(${s.state === 'completed' ? '已完成' : s.state === 'active' ? '当前' : s.state === 'skipped' ? '跳过' : s.state === 'rework' ? '返工' : '待进行'})`)
+    .join(' → ')
 }
 
 function onTimeMetaOf(row) {

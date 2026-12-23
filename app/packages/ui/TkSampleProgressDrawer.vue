@@ -120,28 +120,11 @@
                   <UBadge v-else color="neutral" variant="subtle" size="xs">只读</UBadge>
                 </div>
                 <span class="text-[11px] text-muted">
-                  {{ form.sampleSource === 'inhouse' ? '自产分支：提交后直推跟单员（跳过表格2）' : '外协分支：提交后推送外协采购员填写表格2' }}
+                  提交后统一推送跟单员，由跟单员根据实际情况判定自产或外协
                 </span>
               </div>
 
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <UFormField label="样单来源" required>
-                  <div class="flex items-center gap-2">
-                    <UButton
-                      v-for="opt in SAMPLE_SOURCE_OPTIONS"
-                      :key="opt.value"
-                      size="sm"
-                      class="flex-1 justify-center"
-                      :color="form.sampleSource === opt.value ? 'primary' : 'neutral'"
-                      :variant="form.sampleSource === opt.value ? 'solid' : 'outline'"
-                      :disabled="!editableSections.table1"
-                      @click="form.sampleSource = opt.value"
-                    >
-                      {{ opt.label }}
-                    </UButton>
-                  </div>
-                </UFormField>
-
                 <UFormField label="交期要求日期" required>
                   <UPopover v-model:open="datePopovers.sampleRequiredDate">
                     <UButton
@@ -467,6 +450,23 @@
               </div>
 
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <UFormField label="样单来源（跟单判定）" required>
+                  <div class="flex items-center gap-2">
+                    <UButton
+                      v-for="opt in SAMPLE_SOURCE_OPTIONS"
+                      :key="opt.value"
+                      size="sm"
+                      class="flex-1 justify-center"
+                      :color="form.sampleSource === opt.value ? (opt.value === 'inhouse' ? 'info' : 'warning') : 'neutral'"
+                      :variant="form.sampleSource === opt.value ? 'solid' : 'outline'"
+                      :disabled="!editableSections.table3"
+                      @click="form.sampleSource = opt.value"
+                    >
+                      {{ opt.label }}
+                    </UButton>
+                  </div>
+                </UFormField>
+
                 <UFormField label="预计交期日">
                   <UPopover v-model:open="datePopovers.expectedDeliveryDate">
                     <UButton
@@ -875,7 +875,17 @@
               :loading="submittingAction === 'submit'"
               @click="handleStageTransition('submit', 'table1')"
             >
-              提交表格1
+              提交给跟单员
+            </UButton>
+            <UButton
+              v-if="allowedTransitions.canMerchAssignPurchase && form.sampleSource === 'outsource'"
+              color="warning"
+              variant="solid"
+              icon="i-lucide-shopping-bag"
+              :loading="submittingAction === 'merch_assign_purchase'"
+              @click="handleStageTransition('merch_assign_purchase', 'table3')"
+            >
+              转外协采购（推表格2）
             </UButton>
             <UButton
               v-if="allowedTransitions.canPurchaseSubmit"
@@ -893,7 +903,7 @@
               :loading="submittingAction === 'merch_submit'"
               @click="handleStageTransition('merch_submit', 'table3')"
             >
-              提交表格3送检
+              {{ form.sampleSource === 'inhouse' ? '自产 · 提交送检' : '提交表格3送检' }}
             </UButton>
             <UButton
               v-if="allowedTransitions.canQcSubmit"
@@ -1279,10 +1289,6 @@ async function ensureCreatedBeforeTransition() {
     toast.add({ title: '请先填写产品型号和数量', color: 'warning' })
     return null
   }
-  if (!form.sampleSource) {
-    toast.add({ title: '请选择样单来源（自产或外协）', color: 'warning' })
-    return null
-  }
   const createPayload = buildSamplePayloadForStage('table1', form, props.scope)
   const res = await addSampleProgress(createPayload)
   const newId = res?.data?.id
@@ -1295,6 +1301,14 @@ async function ensureCreatedBeforeTransition() {
 async function handleStageTransition(action, stageKey) {
   if (action === 'submit' && (!String(form.partNo || '').trim() || !String(form.quantity || '').trim())) {
     toast.add({ title: '提交表格1前请填写产品型号和数量', color: 'warning' })
+    return
+  }
+  if ((action === 'merch_submit' || action === 'merch_assign_purchase') && !form.sampleSource) {
+    toast.add({ title: '请先在表格3选择样单来源（自产或外协）', color: 'warning' })
+    return
+  }
+  if (action === 'merch_assign_purchase' && form.sampleSource !== 'outsource') {
+    toast.add({ title: '仅「外协」样单可推送外协采购', color: 'warning' })
     return
   }
   if (action === 'qc_submit' && isOverridingOverallResult.value && !actionRemark.value.trim()) {

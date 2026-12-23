@@ -442,7 +442,7 @@ export async function batchAddSampleProgress(event: H3Event) {
 
       const header = stripDisallowedWriteFields(headerRaw, scope)
       const headerSourceRaw = text(header.sampleSource)
-      const defaultSource: SampleSource = (SAMPLE_SOURCE_SET.has(headerSourceRaw) ? headerSourceRaw : 'outsource') as SampleSource
+      const defaultSource: SampleSource | null = SAMPLE_SOURCE_SET.has(headerSourceRaw) ? (headerSourceRaw as SampleSource) : null
       const defaultSalesperson = text(header.salesperson) || displayName(session)
       const defaultOrderDate = dateText(header.sampleOrderDate) || new Intl.DateTimeFormat('en-CA', {
         timeZone: 'Asia/Shanghai',
@@ -453,7 +453,7 @@ export async function batchAddSampleProgress(event: H3Event) {
 
       type PreparedRow = {
         index: number
-        source: SampleSource
+        source: SampleSource | null
         toStage: WorkflowStage
         legacyStatus: string
         onTime: string | null
@@ -477,11 +477,12 @@ export async function batchAddSampleProgress(event: H3Event) {
           unit: text(item.unit) || text(header.unit) || 'PCS',
         }
 
-        const itemSourceRaw = text(item.sampleSource) || defaultSource
-        if (!SAMPLE_SOURCE_SET.has(itemSourceRaw)) {
+        // 来源由跟单员在后续环节判定，业务新建时不强制填写
+        const itemSourceRaw = text(item.sampleSource) || defaultSource || ''
+        if (itemSourceRaw && !SAMPLE_SOURCE_SET.has(itemSourceRaw)) {
           writeFail(`第 ${i + 1} 行样单来源仅支持 自产(inhouse) 或 外协(outsource)`, 400)
         }
-        const source = itemSourceRaw as SampleSource
+        const source: SampleSource | null = itemSourceRaw ? (itemSourceRaw as SampleSource) : null
         merged.sampleSource = source
 
         const partNo = text(merged.partNo)
@@ -491,12 +492,9 @@ export async function batchAddSampleProgress(event: H3Event) {
         if (!quantity) writeFail(`第 ${i + 1} 行数量不能为空`, 400)
         if (submit && !requiredDate) writeFail(`第 ${i + 1} 行交期要求日期不能为空`, 400)
 
-        const toStage: WorkflowStage = submit
-          ? (source === 'inhouse' ? 'pending_merch' : 'pending_purchase')
-          : 'sales_draft'
-        const legacyStatus = submit
-          ? (source === 'inhouse' ? 'waiting_sample' : 'purchasing')
-          : resolveCreateStatus(merged)
+        // 业务提交后统一先推送跟单员（pending_merch），由跟单员判定自产或外协
+        const toStage: WorkflowStage = submit ? 'pending_merch' : 'sales_draft'
+        const legacyStatus = submit ? 'waiting_sample' : resolveCreateStatus(merged)
         const onTime = computeOnTimeStatus({
           actualDeliveryDate: merged.actualDeliveryDate,
           expectedDeliveryDate: merged.expectedDeliveryDate,
@@ -512,11 +510,10 @@ export async function batchAddSampleProgress(event: H3Event) {
         id: number
         sampleNo: string
         partNo: string
-        sampleSource: SampleSource
+        sampleSource: SampleSource | null
         workflowStage: WorkflowStage
       }> = []
 
-      const purchaseItems: SampleBatchNotifyItem[] = []
       const merchItems: SampleBatchNotifyItem[] = []
 
       for (let i = 0; i < prepared.length; i += 1) {
@@ -578,8 +575,7 @@ export async function batchAddSampleProgress(event: H3Event) {
             unit: text(enrichedBody.unit) || null,
             sampleRequiredDate: dateText(enrichedBody.sampleRequiredDate),
           }
-          if (entry.source === 'inhouse') merchItems.push(notifyItem)
-          else purchaseItems.push(notifyItem)
+          merchItems.push(notifyItem)
         }
       }
 
@@ -600,25 +596,13 @@ export async function batchAddSampleProgress(event: H3Event) {
         operatorName,
         remark: nullableText(header.remark, 1000),
       }
-      if (purchaseItems.length) {
-        notifyGroups.push({
-          role: 'purchase',
-          target: {
-            ...sharedMeta,
-            title: '外协样品批量待采购处理',
-            sampleSource: 'outsource',
-            toStage: 'pending_purchase',
-            items: purchaseItems,
-          },
-        })
-      }
       if (merchItems.length) {
         notifyGroups.push({
           role: 'merch',
           target: {
             ...sharedMeta,
-            title: '自产样品批量待跟单处理',
-            sampleSource: 'inhouse',
+            title: '新样单批量待跟单分流（定自产/外协）',
+            sampleSource: null,
             toStage: 'pending_merch',
             items: merchItems,
           },
@@ -630,7 +614,7 @@ export async function batchAddSampleProgress(event: H3Event) {
         submit,
         items: created,
         notify: [] as SampleNotifyResult[],
-      }, submit ? `已提交 ${created.length} 条样单并推送下一环节` : `已保存 ${created.length} 条样单草稿`)
+      }, submit ? `已提交 ${created.length} 条样单并推送跟单员` : `已保存 ${created.length} 条样单草稿`)
     },
     '批量新增客户样品进度失败',
   )
@@ -708,8 +692,13 @@ function buildNotifyPlan(
   switch (action) {
     case 'submit':
       return {
-        roles: sampleSource === 'inhouse' ? ['merch'] : ['purchase'],
-        target: { ...base, title: sampleSource === 'inhouse' ? '自产样品待跟单处理' : '外协样品待采购处理' },
+        roles: ['merch'],
+        target: { ...base, title: '业务已提交新样单，待跟单分流（定自产/外协）' },
+      }
+    case 'merch_assign_purchase':
+      return {
+        roles: ['purchase'],
+        target: { ...base, title: '跟单已分派外协样单，待采购处理' },
       }
     case 'purchase_submit':
       return { roles: ['merch'], target: { ...base, title: '外协采购已提交，待跟单处理' } }
@@ -876,7 +865,8 @@ export async function transitionSampleProgress(event: H3Event) {
 
       // 同步兼容旧 progress_status，保证老统计口径与看板一致
       let legacyStatus = String(current.progress_status || 'registered')
-      if (action === 'submit') legacyStatus = sampleSource === 'inhouse' ? 'waiting_sample' : 'purchasing'
+      if (action === 'submit') legacyStatus = 'waiting_sample'
+      else if (action === 'merch_assign_purchase') legacyStatus = 'purchasing'
       else if (action === 'purchase_submit') legacyStatus = mergedValue(filteredInput, current, 'actualDeliveryDate') ? 'received' : 'waiting_sample'
       else if (action === 'merch_submit') legacyStatus = 'testing'
       else if (action === 'qc_submit') {

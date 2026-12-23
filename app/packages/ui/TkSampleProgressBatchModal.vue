@@ -6,6 +6,31 @@
   >
     <template #body>
       <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-muted/20 p-2.5 sm:overflow-hidden sm:p-3">
+        <!-- 顶部 5 步流程进度条（让业务员清晰了解当前位置及后续流转） -->
+        <div class="shrink-0 rounded-xl border border-default bg-elevated px-3 py-2 shadow-xs">
+          <ol class="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+            <li
+              v-for="(step, idx) in CREATE_FLOW_STEPS"
+              :key="step.key"
+              class="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+              :class="idx === 0
+                ? 'border-primary/50 bg-primary/10 text-primary dark:bg-primary/15'
+                : 'border-muted/60 bg-muted/25 text-muted'"
+            >
+              <span
+                class="flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                :class="idx === 0 ? 'bg-primary text-white' : 'bg-muted text-muted'"
+              >
+                {{ idx + 1 }}
+              </span>
+              <div class="min-w-0 leading-tight">
+                <div class="truncate font-semibold" :class="idx === 0 ? 'text-primary' : 'text-highlighted'">{{ step.title }}</div>
+                <div class="truncate text-[10px] opacity-80">{{ step.subtitle }}</div>
+              </div>
+            </li>
+          </ol>
+        </div>
+
         <!-- 顶部模式切换条（与外贸报价单一致） -->
         <div class="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-default bg-elevated px-3 py-1.5 shadow-xs">
           <div class="flex items-center gap-1 rounded-lg border border-default/40 bg-muted/70 p-0.5">
@@ -112,17 +137,6 @@
                 />
               </UFormField>
 
-              <UFormField label="默认样单来源" required class="text-xs">
-                <USelect
-                  v-model="header.sampleSource"
-                  size="xs"
-                  :items="SAMPLE_SOURCE_OPTIONS"
-                  value-key="value"
-                  label-key="label"
-                  class="w-full"
-                />
-              </UFormField>
-
               <UFormField label="默认交期要求" required class="text-xs">
                 <UPopover v-model:open="headerDateOpen">
                   <UButton
@@ -159,7 +173,6 @@
                 </UPopover>
               </UFormField>
 
-              <!-- 第 2 行 -->
               <UFormField label="业务员" class="text-xs">
                 <UInput
                   v-model="header.salesperson"
@@ -169,11 +182,12 @@
                 />
               </UFormField>
 
-              <UFormField label="公共备注" class="text-xs sm:col-span-2 lg:col-span-5">
+              <!-- 第 2 行 -->
+              <UFormField label="公共备注" class="text-xs sm:col-span-2 lg:col-span-6">
                 <UInput
                   v-model="header.remark"
                   size="xs"
-                  placeholder="可选：整批样单通用说明（外协提交后推外协采购，自产提交后直推跟单员）"
+                  placeholder="可选：整批样单通用说明（提交后统一推送跟单员判定自产或外协）"
                   class="w-full"
                 />
               </UFormField>
@@ -605,7 +619,7 @@
               :disabled="submitting"
               @click="handleBatchSubmit(true)"
             >
-              提交并推送下一环节
+              提交并推送跟单员
             </UButton>
           </template>
         </div>
@@ -624,7 +638,6 @@ import {
   DEFAULT_RESTRICTED_SCOPE,
   SAMPLE_FILE_ACCEPT,
   SAMPLE_FILE_MAX_BYTES,
-  SAMPLE_SOURCE_OPTIONS,
   parseSampleBatchPasteText,
 } from '@/packages/shared/sampleProgressWorkflow.js'
 import {
@@ -677,17 +690,24 @@ const canUploadDatasheet = computed(() => Boolean(
 const INITIAL_ROW_COUNT = 12
 const MAX_HISTORY = 40
 
+const CREATE_FLOW_STEPS = [
+  { key: 'sales', title: '1. 业务申请', subtitle: '当前 · 批量填报样品' },
+  { key: 'merch', title: '2. 跟单分流', subtitle: '由跟单定自产/外协' },
+  { key: 'purchase', title: '3. 外协采购', subtitle: '仅外协推采购填单' },
+  { key: 'qc', title: '4. 质检反馈', subtitle: '检测结果与报告' },
+  { key: 'done', title: '5. 完成归档', subtitle: '合格结案 / NG返工' },
+]
+
 const GRID_COLUMNS = [
-  { prop: 'partNo', label: '产品型号 (CTK part NO)', size: 196, required: true, mono: true },
-  { prop: 'packageName', label: '封装', size: 120 },
-  { prop: 'quantity', label: '数量', size: 88, required: true, mono: true, placeholder: '0' },
-  { prop: 'unit', label: '单位', size: 82 },
-  { prop: 'productApplication', label: '产品应用', size: 136, placeholder: '-' },
-  { prop: 'otherSpec', label: '其他要求（芯片/脚尺寸）', size: 168, placeholder: '-' },
-  { prop: 'sampleRequiredDate', label: '交期要求', size: 124 },
-  { prop: 'sampleSource', label: '来源', size: 94 },
-  { prop: 'datasheet', label: '规格书', size: 196 },
-  { prop: 'remark', label: '行备注', size: 136, placeholder: '-' },
+  { prop: 'partNo', label: '产品型号 (CTK part NO)', size: 208, required: true, mono: true },
+  { prop: 'packageName', label: '封装', size: 124 },
+  { prop: 'quantity', label: '数量', size: 90, required: true, mono: true, placeholder: '0' },
+  { prop: 'unit', label: '单位', size: 84 },
+  { prop: 'productApplication', label: '产品应用', size: 144, placeholder: '-' },
+  { prop: 'otherSpec', label: '其他要求（芯片/脚尺寸）', size: 176, placeholder: '-' },
+  { prop: 'sampleRequiredDate', label: '交期要求', size: 128 },
+  { prop: 'datasheet', label: '规格书', size: 204 },
+  { prop: 'remark', label: '行备注', size: 144, placeholder: '-' },
 ]
 
 const rowSourceOptions = [
@@ -1366,7 +1386,6 @@ async function handleBatchSubmit(submit) {
     const payload = {
       submit,
       header: {
-        sampleSource: header.sampleSource,
         sampleRequiredDate: header.sampleRequiredDate || null,
         customerCode: canViewCustomer.value ? (header.customerCode || null) : undefined,
         customerName: canViewCustomer.value ? (header.customerName || null) : undefined,
@@ -1376,7 +1395,6 @@ async function handleBatchSubmit(submit) {
         remark: header.remark || null,
       },
       items: activeRows.map((row) => ({
-        sampleSource: row.sampleSource || header.sampleSource,
         partNo: String(row.partNo || '').trim(),
         packageName: String(row.packageName || '').trim() || null,
         quantity: String(row.quantity || '').trim(),

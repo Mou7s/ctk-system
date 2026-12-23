@@ -159,23 +159,53 @@ describe('sample-progress-policy', () => {
   })
 
   describe('workflow transitions', () => {
-    it('routes inhouse directly to pending_merch and outsource to pending_purchase', () => {
+    it('routes sales submit uniformly to pending_merch and lets merch assign outsource to purchase or submit to qc', () => {
       const salesScope = resolveSampleProgressScope(makeSession(['tk_custom:sampleProgress:sales']))
+      const merchScope = resolveSampleProgressScope(makeSession(['tk_custom:sampleProgress:merch']))
+
+      // 业务提交不要求选来源，统一先推送跟单员
       expect(resolveTransitionTarget({
         action: 'submit',
         fromStage: 'sales_draft',
-        sampleSource: 'inhouse',
+        sampleSource: null,
         currentRoundNo: 1,
         scope: salesScope,
       })).toEqual({ ok: true, toStage: 'pending_merch', roundNo: 1, actorRole: 'sales' })
 
+      // 跟单判定外协后可转外协采购
       expect(resolveTransitionTarget({
-        action: 'submit',
-        fromStage: 'sales_draft',
+        action: 'merch_assign_purchase',
+        fromStage: 'pending_merch',
         sampleSource: 'outsource',
         currentRoundNo: 1,
-        scope: salesScope,
-      })).toEqual({ ok: true, toStage: 'pending_purchase', roundNo: 1, actorRole: 'sales' })
+        scope: merchScope,
+      })).toEqual({ ok: true, toStage: 'pending_purchase', roundNo: 1, actorRole: 'merch' })
+
+      // 跟单未选外协不可转外协采购
+      expect(resolveTransitionTarget({
+        action: 'merch_assign_purchase',
+        fromStage: 'pending_merch',
+        sampleSource: 'inhouse',
+        currentRoundNo: 1,
+        scope: merchScope,
+      }).ok).toBe(false)
+
+      // 跟单直接送检要求先明确来源
+      expect(resolveTransitionTarget({
+        action: 'merch_submit',
+        fromStage: 'pending_merch',
+        sampleSource: null,
+        currentRoundNo: 1,
+        scope: merchScope,
+      }).ok).toBe(false)
+
+      expect(resolveTransitionTarget({
+        action: 'merch_submit',
+        fromStage: 'pending_merch',
+        sampleSource: 'inhouse',
+        currentRoundNo: 1,
+        scope: merchScope,
+      })).toEqual({ ok: true, toStage: 'pending_qc', roundNo: 1, actorRole: 'merch' })
     })
 
     it('blocks unauthorized role actions and invalid rework targets', () => {

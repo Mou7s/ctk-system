@@ -27,6 +27,7 @@ export type OnTimeStatus =
 
 export type WorkflowAction =
   | 'submit'
+  | 'merch_assign_purchase'
   | 'purchase_submit'
   | 'merch_submit'
   | 'qc_submit'
@@ -78,6 +79,7 @@ export const SAMPLE_SOURCE_SET = new Set<string>(Object.keys(SAMPLE_SOURCE_LABEL
 export const ON_TIME_STATUS_SET = new Set<string>(Object.keys(ON_TIME_STATUS_LABELS))
 export const WORKFLOW_ACTION_SET = new Set<string>([
   'submit',
+  'merch_assign_purchase',
   'purchase_submit',
   'merch_submit',
   'qc_submit',
@@ -149,8 +151,14 @@ export const STAGE_ALLOWED_FIELDS: Record<WorkflowAction, readonly string[]> = {
     'buyer', 'supplierCode', 'supplierPartNo', 'chipSize', 'waferFactoryCode',
     'sampleDueDate', 'actualDeliveryDate', 'remark',
   ],
+  merch_assign_purchase: [
+    'sampleSource', 'merchandiser', 'expectedDeliveryDate',
+    'datasheetSanitizedName', 'datasheetSanitizedPath',
+    'reqAppearance', 'reqChipSize', 'reqElectrical', 'reqAvalanche', 'reqOther',
+    'remark',
+  ],
   merch_submit: [
-    'merchandiser', 'actualArrivalQty', 'deliveryStatus', 'batchNo',
+    'sampleSource', 'merchandiser', 'actualArrivalQty', 'deliveryStatus', 'batchNo',
     'expectedDeliveryDate', 'actualDeliveryDate',
     'testQty', 'retainedQty', 'shippingStatus',
     'datasheetSanitizedName', 'datasheetSanitizedPath',
@@ -392,14 +400,27 @@ export function resolveTransitionTarget(params: {
     case 'submit': {
       if (!scope.roles.sales && !scope.isFull) return { ok: false, statusCode: 403, message: '无权提交表格1（业务申请）' }
       if (fromStage !== 'sales_draft') return { ok: false, statusCode: 400, message: `当前阶段「${workflowStageLabel(fromStage)}」不允许执行提交` }
-      if (sampleSource !== 'inhouse' && sampleSource !== 'outsource') {
-        return { ok: false, statusCode: 400, message: '请选择样品来源（自产或外协）' }
+      // 业务提交后统一先推送跟单员，由跟单员根据实际情况判定自产或外协
+      return {
+        ok: true,
+        toStage: 'pending_merch',
+        roundNo: currentRoundNo,
+        actorRole: scope.isFull ? 'admin' : 'sales',
+      }
+    }
+    case 'merch_assign_purchase': {
+      if (!scope.roles.merch && !scope.isFull) return { ok: false, statusCode: 403, message: '无权分派外协采购' }
+      if (fromStage !== 'pending_merch' && fromStage !== 'rework') {
+        return { ok: false, statusCode: 400, message: `当前阶段「${workflowStageLabel(fromStage)}」不允许转外协采购` }
+      }
+      if (sampleSource !== 'outsource') {
+        return { ok: false, statusCode: 400, message: '请先将样单来源选择为「外协」，再推送外协采购' }
       }
       return {
         ok: true,
-        toStage: sampleSource === 'inhouse' ? 'pending_merch' : 'pending_purchase',
+        toStage: 'pending_purchase',
         roundNo: currentRoundNo,
-        actorRole: scope.isFull ? 'admin' : 'sales',
+        actorRole: scope.isFull ? 'admin' : 'merch',
       }
     }
     case 'purchase_submit': {
@@ -417,6 +438,9 @@ export function resolveTransitionTarget(params: {
       if (!scope.roles.merch && !scope.isFull) return { ok: false, statusCode: 403, message: '无权提交表格3（跟单控制）' }
       if (fromStage !== 'pending_merch' && fromStage !== 'rework') {
         return { ok: false, statusCode: 400, message: `当前阶段「${workflowStageLabel(fromStage)}」不允许提交跟单控制` }
+      }
+      if (sampleSource !== 'inhouse' && sampleSource !== 'outsource') {
+        return { ok: false, statusCode: 400, message: '请先在跟单环节选择样品来源（自产或外协）' }
       }
       return {
         ok: true,

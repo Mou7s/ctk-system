@@ -228,6 +228,7 @@ export const WORKFLOW_EXTRA_GRID_COLUMNS = [
 export const ROUND_ACTION_LABELS = {
   create: '创建样单',
   submit: '提交表格1',
+  merch_assign_purchase: '跟单转外协采购',
   purchase_submit: '提交表格2',
   merch_submit: '提交表格3送检',
   qc_submit: '提交表格4结果',
@@ -301,7 +302,7 @@ export function getWorkflowStageMeta(stage) {
 }
 
 export function getSampleSourceLabel(source) {
-  if (!source) return '未设置'
+  if (!source) return '待跟单判定'
   return SAMPLE_SOURCE_LABELS[source] || String(source)
 }
 
@@ -459,6 +460,7 @@ export function getAllowedTransitions(row, scope = DEFAULT_RESTRICTED_SCOPE) {
   if (stage === 'cancelled') {
     return {
       canSubmit: false,
+      canMerchAssignPurchase: false,
       canPurchaseSubmit: false,
       canMerchSubmit: false,
       canQcSubmit: false,
@@ -469,6 +471,7 @@ export function getAllowedTransitions(row, scope = DEFAULT_RESTRICTED_SCOPE) {
 
   return {
     canSubmit: canEditSection('table1', row, s) && (!isNew || true),
+    canMerchAssignPurchase: !isNew && canEditSection('table3', row, s),
     canPurchaseSubmit: !isNew && canEditSection('table2', row, s),
     canMerchSubmit: !isNew && canEditSection('table3', row, s),
     canQcSubmit: !isNew && canEditSection('table4', row, s),
@@ -477,19 +480,23 @@ export function getAllowedTransitions(row, scope = DEFAULT_RESTRICTED_SCOPE) {
   }
 }
 
-/** 生成 4 表流程可视化步骤条数据（自产自动跳过表格2） */
+/**
+ * 生成 4 表流程可视化步骤条数据：
+ * 业务申请 → 跟单分流（定自产/外协）→ 外协采购（自产自动跳过）→ 质检反馈 → 完成归档
+ */
 export function buildWorkflowSteps(row) {
   const stage = row?.workflowStage || 'sales_draft'
   const isInhouse = row?.sampleSource === 'inhouse'
+  const isOutsource = row?.sampleSource === 'outsource'
   const isCancelled = stage === 'cancelled'
   const isRework = stage === 'rework'
 
   const stageOrder = {
     sales_draft: 1,
-    pending_purchase: 2,
-    pending_merch: 3,
+    pending_merch: 2,
+    pending_purchase: 3,
     pending_qc: 4,
-    rework: 3,
+    rework: 2,
     done: 5,
     cancelled: 0,
   }
@@ -504,18 +511,23 @@ export function buildWorkflowSteps(row) {
   }
 
   return [
-    { key: 'table1', title: '表格1', subtitle: '业务申请', state: resolveState(1) },
+    { key: 'table1', title: '1. 业务申请', subtitle: '填写样品需求', state: resolveState(1) },
+    {
+      key: 'table3',
+      title: '2. 跟单分流',
+      subtitle: isInhouse ? '跟单控制（自产）' : (isOutsource ? '跟单控制（外协）' : '定自产/外协'),
+      state: resolveState(2),
+    },
     {
       key: 'table2',
-      title: '表格2',
-      subtitle: isInhouse ? '外协采购（自产跳过）' : '外协采购',
-      state: resolveState(2, isInhouse),
+      title: '3. 外协采购',
+      subtitle: isInhouse ? '自产跳过' : '仅外协需采购',
+      state: resolveState(3, isInhouse),
     },
-    { key: 'table3', title: '表格3', subtitle: '跟单控制', state: resolveState(3) },
-    { key: 'table4', title: '表格4', subtitle: '质检反馈', state: resolveState(4) },
+    { key: 'table4', title: '4. 质检反馈', subtitle: '检测并出报告', state: resolveState(4) },
     {
       key: 'done',
-      title: stage === 'done' && row?.overallResult === 'NG' ? 'NG待处理' : (isRework ? 'NG返工' : '完成'),
+      title: stage === 'done' && row?.overallResult === 'NG' ? 'NG待处理' : (isRework ? 'NG返工' : '5. 完成'),
       subtitle: isCancelled ? '已取消' : (stage === 'done' ? (row?.overallResult || '已结案') : '闭环归档'),
       state: stage === 'done' ? (row?.overallResult === 'NG' ? 'rework' : 'completed') : (isRework ? 'rework' : resolveState(5)),
     },
@@ -537,7 +549,7 @@ export function buildSamplePayloadForStage(stageKey, form = {}, scope = DEFAULT_
       'supplierCode', 'supplierPartNo', 'batchNo', 'actualDeliveryDate', 'buyer', 'remark',
     ],
     table3: [
-      'expectedDeliveryDate', 'reqAppearance', 'reqChipSize', 'reqElectrical',
+      'sampleSource', 'expectedDeliveryDate', 'reqAppearance', 'reqChipSize', 'reqElectrical',
       'reqAvalanche', 'reqOther', 'merchandiser', 'actualArrivalQty',
       'deliveryStatus', 'testQty', 'retainedQty', 'shippingStatus', 'remark',
     ],
