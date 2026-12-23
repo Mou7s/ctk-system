@@ -1,17 +1,33 @@
 <template>
-  <div class="app-container absolute inset-0 flex min-h-0 flex-col gap-2.5 overflow-y-auto p-3.5 lg:p-4">
-    <!-- Top Workspace Header: Perspective Tabs + Role/Security Badges + Actions + Unified Workflow KPI Strip -->
-    <div class="shrink-0 rounded-xl border border-default bg-[var(--app-surface)] px-3.5 py-2.5 shadow-xs">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2.5">
-          <TkSegmented
-            v-model="activeTab"
-            :items="availableTabs"
-            label="样品管控视角"
-            size="sm"
-          />
-          <div class="hidden h-4 w-px bg-default sm:block" aria-hidden="true" />
-          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+  <div class="absolute inset-0 flex flex-col overflow-y-auto bg-default text-default">
+    <div class="mx-auto flex min-h-0 w-full max-w-[1920px] flex-1 flex-col gap-3 p-3 sm:p-4">
+      <!-- 紧凑型顶栏：标题 + 视角胶囊切换 + 权限徽章 + 主次操作按钮（与外贸报价单统一） -->
+      <header class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex items-center gap-2">
+            <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <UIcon name="i-lucide-flask-conical" class="h-4 w-4" />
+            </div>
+            <h1 class="text-lg font-bold tracking-tight text-highlighted sm:text-xl">客户样品进度</h1>
+          </div>
+
+          <nav class="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-muted bg-muted/50 p-0.5" aria-label="样品管控视角">
+            <UButton
+              v-for="tab in availableTabs"
+              :key="tab.value"
+              color="neutral"
+              variant="ghost"
+              :icon="tab.icon"
+              size="xs"
+              class="rounded-md px-2.5 py-1 font-medium transition"
+              :class="activeTab === tab.value ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted hover:text-default'"
+              @click="activeTab = tab.value"
+            >
+              {{ tab.label }}
+            </UButton>
+          </nav>
+
+          <div class="hidden flex-wrap items-center gap-1.5 text-xs xl:flex">
             <UBadge
               v-if="!userScope.canViewCustomer"
               color="warning"
@@ -41,34 +57,30 @@
           </div>
         </div>
 
-        <!-- Single Create Entry + Restrained Utility Actions -->
-        <div class="flex flex-wrap items-center gap-1.5">
-          <UButton
-            v-if="canCreateWorkflowSample"
-            size="sm"
-            color="primary"
-            icon="i-lucide-file-plus-2"
-            @click="openCreateDrawer"
-          >
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton v-if="canImport" color="neutral" variant="outline" icon="i-lucide-upload" size="sm" :loading="importing" @click="fileInput?.click()">
+            导入
+          </UButton>
+          <UButton v-if="canQuery" color="neutral" variant="outline" icon="i-lucide-download" size="sm" @click="handleExport">
+            导出
+          </UButton>
+          <UButton v-if="canCreateWorkflowSample" color="primary" icon="i-lucide-plus" size="sm" @click="openCreateModal">
             新建样单
           </UButton>
-          <UButton v-if="canImport" size="sm" color="neutral" variant="outline" icon="i-lucide-upload" :loading="importing" @click="fileInput?.click()">导入</UButton>
-          <UButton v-if="canQuery" size="sm" color="neutral" variant="outline" icon="i-lucide-download" @click="handleExport">导出</UButton>
-          <UButton v-if="canRemove" size="sm" color="error" variant="ghost" icon="i-lucide-trash-2" @click="removeSelectedRows">删除选中</UButton>
           <input ref="fileInput" type="file" accept=".xlsx,.xls" class="hidden" @change="handleImportFile" />
         </div>
-      </div>
+      </header>
 
-      <!-- Unified Workflow KPI Strip (Single Source of Truth: workflowStage + overdue) -->
-      <div class="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-default pt-2.5 sm:grid-cols-4 xl:grid-cols-8">
+      <!-- 统一流程 KPI 状态条（点击一键筛选阶段或逾期） -->
+      <div class="grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4 xl:grid-cols-8">
         <button
           v-for="card in workflowKpiCards"
           :key="card.key"
           type="button"
-          class="group flex items-baseline justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors"
+          class="group flex items-baseline justify-between gap-2 rounded-lg border px-3 py-1.5 text-left transition-colors"
           :class="isKpiCardActive(card)
-            ? 'border-primary/50 bg-primary/8 dark:bg-primary/15'
-            : 'border-transparent bg-elevated/60 hover:border-default hover:bg-elevated dark:bg-white/[0.03] dark:hover:bg-white/[0.06]'"
+            ? 'border-primary/50 bg-primary/10 dark:bg-primary/15'
+            : 'border-muted bg-elevated/40 hover:border-default hover:bg-elevated/80'"
           @click="handleKpiCardClick(card)"
         >
           <span class="truncate text-[11px] font-medium text-muted group-hover:text-default">{{ card.label }}</span>
@@ -77,174 +89,498 @@
           </span>
         </button>
       </div>
-    </div>
 
-    <!-- Compact Single-Row Filter Bar -->
-    <div class="search-form-premium shrink-0 rounded-xl border border-default bg-[var(--app-surface)] px-3.5 py-2 shadow-xs">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <!-- Source Quick Toggle -->
-          <div class="inline-flex items-center rounded-lg border border-default bg-elevated/50 p-0.5 dark:bg-white/[0.03]">
-            <UButton
-              v-for="opt in sourceQuickOptions"
-              :key="opt.value"
-              size="xs"
-              :color="queryParams.sampleSource === opt.value ? opt.activeColor : 'neutral'"
-              :variant="queryParams.sampleSource === opt.value ? 'soft' : 'ghost'"
-              @click="queryParams.sampleSource = opt.value"
-            >
-              {{ opt.label }}
-            </UButton>
-          </div>
+      <!-- Nuxt UI 一体化高密度工作台卡片：单行筛选条 + 内部滚动 UTable + 底部分页条 -->
+      <section class="flex min-h-[420px] flex-1 flex-col overflow-hidden rounded-xl border border-muted bg-elevated/30 shadow-xs">
+        <!-- 紧凑单行内联筛选与操作条 -->
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-muted bg-elevated/60 px-3 py-2">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <!-- 来源快捷切换 -->
+            <div class="inline-flex items-center rounded-lg border border-muted bg-muted/40 p-0.5">
+              <UButton
+                v-for="opt in sourceQuickOptions"
+                :key="opt.value"
+                size="xs"
+                :color="queryParams.sampleSource === opt.value ? opt.activeColor : 'neutral'"
+                :variant="queryParams.sampleSource === opt.value ? 'soft' : 'ghost'"
+                @click="queryParams.sampleSource = opt.value"
+              >
+                {{ opt.label }}
+              </UButton>
+            </div>
 
-          <UInput
-            v-model="queryParams.keyword"
-            size="sm"
-            icon="i-lucide-search"
-            class="w-56"
-            :placeholder="keywordPlaceholder"
-            clearable
-          />
-          <USelect v-model="salespersonFilterValue" size="sm" :items="salespersonFilterItems" value-key="value" label-key="label" placeholder="业务员" class="w-32" />
-          <USelect v-model="countryFilterValue" size="sm" :items="countryFilterItems" value-key="value" label-key="label" placeholder="国家" class="w-28" />
-
-          <!-- Native UPopover + UCalendar range picker (no TkDate* wrapper) -->
-          <UPopover v-model:open="dateRangeOpen" :content="{ align: 'start' }">
-            <UButton
+            <UInput
+              v-model="queryParams.keyword"
               size="sm"
-              color="neutral"
-              variant="outline"
-              icon="i-lucide-calendar"
-              trailing-icon="i-lucide-chevron-down"
-              class="w-56 justify-between font-normal"
-            >
-              <span class="min-w-0 truncate tabular-nums" :class="sampleOrderDateRangeText ? 'text-highlighted' : 'text-dimmed'">
-                {{ sampleOrderDateRangeText || '下单日期范围' }}
-              </span>
-            </UButton>
-            <template #content>
-              <div>
-                <div class="flex flex-wrap gap-1 border-b border-default p-2 sm:hidden">
-                  <UButton
-                    v-for="preset in DATE_RANGE_PRESETS"
-                    :key="preset.label"
-                    :label="preset.label"
-                    size="xs"
-                    :color="isPresetSelected(sampleOrderDateRange, preset) ? 'primary' : 'neutral'"
-                    :variant="isPresetSelected(sampleOrderDateRange, preset) ? 'soft' : 'ghost'"
-                    @click="applyDatePreset(preset)"
-                  />
-                  <UButton
-                    v-if="sampleOrderDateRange.length === 2"
-                    label="清除"
-                    size="xs"
-                    color="error"
-                    variant="ghost"
-                    @click="clearDateRange"
-                  />
-                </div>
-                <div class="flex items-stretch divide-x divide-default">
-                  <div class="hidden flex-col justify-center py-2 sm:flex">
+              icon="i-lucide-search"
+              class="w-full sm:w-56 lg:w-64"
+              :placeholder="keywordPlaceholder"
+              clearable
+            />
+
+            <USelect
+              v-model="salespersonFilterValue"
+              size="sm"
+              :items="salespersonFilterItems"
+              value-key="value"
+              label-key="label"
+              placeholder="全部业务员"
+              class="w-32"
+            />
+
+            <USelect
+              v-model="countryFilterValue"
+              size="sm"
+              :items="countryFilterItems"
+              value-key="value"
+              label-key="label"
+              placeholder="全部国家"
+              class="w-28"
+            />
+
+            <!-- 原生 UPopover + UCalendar 日期范围选择器 -->
+            <UPopover v-model:open="dateRangeOpen" :content="{ align: 'start' }">
+              <UButton
+                size="sm"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-calendar"
+                trailing-icon="i-lucide-chevron-down"
+                class="w-full justify-between font-normal sm:w-52"
+              >
+                <span class="min-w-0 truncate tabular-nums" :class="sampleOrderDateRangeText ? 'text-highlighted' : 'text-dimmed'">
+                  {{ sampleOrderDateRangeText || '下单日期范围' }}
+                </span>
+              </UButton>
+              <template #content>
+                <div>
+                  <div class="flex flex-wrap gap-1 border-b border-default p-2 sm:hidden">
                     <UButton
                       v-for="preset in DATE_RANGE_PRESETS"
                       :key="preset.label"
                       :label="preset.label"
-                      color="neutral"
-                      variant="ghost"
-                      class="rounded-none px-4"
-                      :class="isPresetSelected(sampleOrderDateRange, preset) ? 'bg-elevated font-medium text-highlighted' : 'hover:bg-elevated/50'"
-                      truncate
+                      size="xs"
+                      :color="isPresetSelected(sampleOrderDateRange, preset) ? 'primary' : 'neutral'"
+                      :variant="isPresetSelected(sampleOrderDateRange, preset) ? 'soft' : 'ghost'"
                       @click="applyDatePreset(preset)"
                     />
                     <UButton
                       v-if="sampleOrderDateRange.length === 2"
                       label="清除"
-                      color="neutral"
+                      size="xs"
+                      color="error"
                       variant="ghost"
-                      class="rounded-none px-4 text-error hover:bg-elevated/50"
-                      truncate
                       @click="clearDateRange"
                     />
                   </div>
-                  <UCalendar
-                    :model-value="dateRangeCalendar"
-                    range
-                    :number-of-months="calendarMonths"
-                    locale="zh-CN"
-                    class="p-2"
-                    @update:model-value="onDateRangePick"
-                  />
+                  <div class="flex items-stretch divide-x divide-default">
+                    <div class="hidden flex-col justify-center py-2 sm:flex">
+                      <UButton
+                        v-for="preset in DATE_RANGE_PRESETS"
+                        :key="preset.label"
+                        :label="preset.label"
+                        color="neutral"
+                        variant="ghost"
+                        class="rounded-none px-4"
+                        :class="isPresetSelected(sampleOrderDateRange, preset) ? 'bg-elevated font-medium text-highlighted' : 'hover:bg-elevated/50'"
+                        truncate
+                        @click="applyDatePreset(preset)"
+                      />
+                      <UButton
+                        v-if="sampleOrderDateRange.length === 2"
+                        label="清除"
+                        color="neutral"
+                        variant="ghost"
+                        class="rounded-none px-4 text-error hover:bg-elevated/50"
+                        truncate
+                        @click="clearDateRange"
+                      />
+                    </div>
+                    <UCalendar
+                      :model-value="dateRangeCalendar"
+                      range
+                      :number-of-months="calendarMonths"
+                      locale="zh-CN"
+                      class="p-2"
+                      @update:model-value="onDateRangePick"
+                    />
+                  </div>
+                </div>
+              </template>
+            </UPopover>
+
+            <UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-rotate-ccw" @click="resetQuery">重置</UButton>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-2">
+            <span class="hidden text-xs text-muted 2xl:inline">双击行或点右侧操作进入 4 阶段审批流</span>
+            <UBadge color="neutral" variant="subtle" size="sm">共 {{ total }} 条</UBadge>
+            <UButton
+              icon="i-lucide-refresh-cw"
+              :loading="loading"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              title="刷新列表"
+              aria-label="刷新列表"
+              @click="refreshAll"
+            />
+          </div>
+        </div>
+
+        <!-- 骨架屏加载态 -->
+        <div v-if="loading && !sampleList.length" class="min-h-0 flex-1 space-y-2.5 overflow-hidden p-4">
+          <USkeleton v-for="item in 6" :key="item" class="h-11 w-full" />
+        </div>
+
+        <!-- 桌面端：Nuxt UI 原生 UTable（表头吸顶 + 内部滚动 + 单击选中/再击取消/双击打开） -->
+        <div v-else class="hidden min-h-0 flex-1 overflow-auto sm:block">
+          <UTable
+            :data="sampleList"
+            :columns="tableColumns"
+            sticky
+            :ui="listTableUi"
+            v-model:row-selection="listRowSelection"
+            :on-select="handleListSelect"
+            @dblclick="handleListDblclick"
+          >
+            <!-- 1. 样单号 / 来源 / 轮次 / 下单日期 -->
+            <template #sampleNo-cell="{ row }">
+              <div class="leading-tight">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="font-mono text-sm font-semibold text-primary hover:underline"
+                    @click.stop="openRowDrawer(row.original)"
+                  >
+                    {{ row.original.sampleNo || `#${row.original.id}` }}
+                  </button>
+                  <UBadge
+                    :color="row.original.sampleSource === 'inhouse' ? 'info' : 'warning'"
+                    variant="soft"
+                    size="xs"
+                  >
+                    {{ getSampleSourceLabel(row.original.sampleSource) }}
+                  </UBadge>
+                  <UBadge
+                    v-if="Number(row.original.roundNo || 1) > 1"
+                    color="error"
+                    variant="soft"
+                    size="xs"
+                  >
+                    第{{ row.original.roundNo }}轮
+                  </UBadge>
+                </div>
+                <div class="mt-0.5 truncate font-mono text-[11px] text-muted">
+                  下单 {{ row.original.sampleOrderDate || '-' }}
                 </div>
               </div>
             </template>
-          </UPopover>
 
-          <UButton size="sm" color="neutral" variant="ghost" icon="i-lucide-rotate-ccw" @click="resetQuery">重置</UButton>
+            <!-- 2. 产品型号 & 规格数量 -->
+            <template #partSpec-cell="{ row }">
+              <div class="leading-tight">
+                <div class="truncate font-mono text-sm font-semibold text-highlighted" :title="row.original.partNo">
+                  {{ row.original.partNo || '-' }}
+                </div>
+                <div
+                  class="mt-0.5 truncate text-[11px] text-muted"
+                  :title="[row.original.packageName, row.original.quantity ? `${row.original.quantity} ${row.original.unit || 'PCS'}` : '', row.original.productApplication].filter(Boolean).join(' · ')"
+                >
+                  <span>{{ row.original.packageName || '未填封装' }}</span>
+                  <span class="mx-1 text-muted/50">·</span>
+                  <span class="font-mono tabular-nums text-default">{{ row.original.quantity || '-' }} {{ row.original.unit || 'PCS' }}</span>
+                  <template v-if="row.original.productApplication">
+                    <span class="mx-1 text-muted/50">·</span>
+                    <span>{{ row.original.productApplication }}</span>
+                  </template>
+                </div>
+              </div>
+            </template>
+
+            <!-- 3. 客户 & 业务员（仅客户可见角色渲染） -->
+            <template #customerInfo-cell="{ row }">
+              <div class="leading-tight">
+                <div class="truncate font-medium text-highlighted" :title="row.original.customerName || '未填写'">
+                  {{ row.original.customerName || '未填写' }}
+                </div>
+                <div class="mt-0.5 truncate text-[11px] text-muted">
+                  <span v-if="row.original.customerCode" class="font-mono">{{ row.original.customerCode }} · </span>
+                  <span>{{ row.original.country || '-' }}</span>
+                  <span class="mx-1 text-muted/50">·</span>
+                  <span>{{ row.original.salesperson || '-' }}</span>
+                </div>
+              </div>
+            </template>
+
+            <!-- 3b. 脱敏视角下的业务员 / 国家 -->
+            <template #salespersonInfo-cell="{ row }">
+              <div class="leading-tight">
+                <div class="truncate text-sm text-highlighted">{{ row.original.salesperson || '-' }}</div>
+                <div class="mt-0.5 truncate text-[11px] text-muted">{{ row.original.country || '-' }}</div>
+              </div>
+            </template>
+
+            <!-- 4. 交期与准时状态 -->
+            <template #delivery-cell="{ row }">
+              <div class="leading-tight">
+                <div class="flex items-center gap-1.5">
+                  <span class="font-mono text-xs text-highlighted tabular-nums">
+                    {{ row.original.sampleRequiredDate || '-' }}
+                  </span>
+                  <UBadge
+                    v-if="onTimeMetaOf(row.original)"
+                    :color="onTimeMetaOf(row.original).color"
+                    variant="soft"
+                    size="xs"
+                  >
+                    {{ onTimeMetaOf(row.original).shortLabel }}
+                  </UBadge>
+                </div>
+                <div class="mt-0.5 truncate font-mono text-[11px] text-muted tabular-nums">
+                  <template v-if="row.original.actualDeliveryDate">实交 {{ row.original.actualDeliveryDate }}</template>
+                  <template v-else-if="row.original.expectedDeliveryDate">预交 {{ row.original.expectedDeliveryDate }}</template>
+                  <template v-else>待排期</template>
+                </div>
+              </div>
+            </template>
+
+            <!-- 5. 环节摘要与附件标识 -->
+            <template #progressDetail-cell="{ row }">
+              <div class="leading-tight space-y-1">
+                <div class="flex flex-wrap items-center gap-1 text-xs">
+                  <UBadge
+                    v-if="row.original.overallResult"
+                    :color="row.original.overallResult === 'Pass' ? 'success' : 'error'"
+                    variant="soft"
+                    size="xs"
+                  >
+                    质检 {{ row.original.overallResult }}
+                  </UBadge>
+                  <span
+                    v-if="userScope.canViewSupplier && row.original.supplierCode"
+                    class="truncate font-mono text-[11px] text-muted"
+                    :title="`供应商 ${row.original.supplierCode}`"
+                  >
+                    供:{{ row.original.supplierCode }}
+                  </span>
+                  <span
+                    v-if="row.original.shippingStatus || row.original.deliveryStatus"
+                    class="truncate text-[11px] text-muted"
+                  >
+                    {{ row.original.shippingStatus || row.original.deliveryStatus }}
+                  </span>
+                  <span
+                    v-if="!row.original.overallResult && !(userScope.canViewSupplier && row.original.supplierCode) && !row.original.shippingStatus && !row.original.deliveryStatus"
+                    class="text-[11px] text-dimmed"
+                  >
+                    —
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1">
+                  <UBadge
+                    v-if="userScope.canViewCustomer && row.original.datasheetName"
+                    color="warning"
+                    variant="subtle"
+                    size="xs"
+                    icon="i-lucide-file-text"
+                    :title="`规格书原件：${row.original.datasheetName}`"
+                  >
+                    原件
+                  </UBadge>
+                  <UBadge
+                    v-if="row.original.datasheetSanitizedName"
+                    color="success"
+                    variant="subtle"
+                    size="xs"
+                    icon="i-lucide-file-check-2"
+                    :title="`脱敏规格书：${row.original.datasheetSanitizedName}`"
+                  >
+                    脱敏书
+                  </UBadge>
+                  <UBadge
+                    v-if="row.original.qcReportName"
+                    color="info"
+                    variant="subtle"
+                    size="xs"
+                    icon="i-lucide-microscope"
+                    :title="`质检报告：${row.original.qcReportName}`"
+                  >
+                    质检报告
+                  </UBadge>
+                </div>
+              </div>
+            </template>
+
+            <!-- 6. 管控阶段 -->
+            <template #workflowStage-cell="{ row }">
+              <UBadge :color="stageMetaOf(row.original).color" variant="soft" size="sm">
+                {{ stageMetaOf(row.original).label }}
+              </UBadge>
+            </template>
+
+            <!-- 7. 操作列（与外贸报价单统一：按角色/阶段显示主按钮 + 查看 + 更多菜单收起删除） -->
+            <template #actions-header>
+              <div class="w-full text-right">操作</div>
+            </template>
+            <template #actions-cell="{ row }">
+              <div class="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap" data-row-interaction="ignore" @dblclick.stop>
+                <UButton
+                  v-if="primaryActionFor(row.original)"
+                  size="xs"
+                  :color="primaryActionFor(row.original).color"
+                  :variant="primaryActionFor(row.original).variant"
+                  :icon="primaryActionFor(row.original).icon"
+                  @click="openRowDrawer(row.original)"
+                >
+                  {{ primaryActionFor(row.original).label }}
+                </UButton>
+
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-eye"
+                  title="查看与流转详情"
+                  @click="openRowDrawer(row.original)"
+                >
+                  查看
+                </UButton>
+
+                <UDropdownMenu v-if="rowMenuItems(row.original).length" :items="rowMenuItems(row.original)" :content="{ align: 'end' }">
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="ghost"
+                    icon="i-lucide-ellipsis"
+                    title="更多操作"
+                    aria-label="更多操作"
+                  />
+                </UDropdownMenu>
+              </div>
+            </template>
+
+            <!-- 空态引导卡片（与报价单统一） -->
+            <template #empty>
+              <div class="flex flex-col items-center justify-center py-14 text-center">
+                <div class="flex h-12 w-12 items-center justify-center rounded-2xl border border-muted bg-muted/40 text-muted">
+                  <UIcon name="i-lucide-flask-conical" class="h-6 w-6" />
+                </div>
+                <h3 class="mt-3 text-sm font-semibold text-highlighted">暂无客户样品进度记录</h3>
+                <p class="mt-1 max-w-sm text-xs text-muted">
+                  支持一次为同一客户批量录入多个样品型号，并自动流转至外协采购、跟单控制与质检反馈。
+                </p>
+                <div class="mt-4 flex gap-2">
+                  <UButton v-if="canCreateWorkflowSample" color="primary" icon="i-lucide-plus" size="sm" @click="openCreateModal">
+                    新建第一批样单
+                  </UButton>
+                  <UButton v-if="canImport" color="neutral" variant="outline" icon="i-lucide-upload" size="sm" @click="fileInput?.click()">
+                    导入 Excel
+                  </UButton>
+                </div>
+              </div>
+            </template>
+          </UTable>
         </div>
 
-        <div class="flex items-center gap-2">
-          <UButton v-if="gridFilterCount > 0" color="primary" variant="soft" size="xs" icon="i-lucide-filter-x" @click="clearGridFilters">
-            清除本页筛选 ({{ gridFilterCount }})
-          </UButton>
-          <span class="hidden text-[11px] text-dimmed 2xl:inline">
-            双击行或点行尾「办理」进入审批流抽屉
-          </span>
-        </div>
-      </div>
-    </div>
+        <!-- 手机 / 企微移动端卡片列表：单击直接打开办理抽屉 -->
+        <div v-if="!(loading && !sampleList.length)" class="min-h-0 flex-1 overflow-y-auto sm:hidden">
+          <div v-if="!sampleList.length" class="flex flex-col items-center justify-center px-4 py-12 text-center">
+            <div class="flex h-12 w-12 items-center justify-center rounded-2xl border border-muted bg-muted/40 text-muted">
+              <UIcon name="i-lucide-flask-conical" class="h-6 w-6" />
+            </div>
+            <h3 class="mt-3 text-sm font-semibold text-highlighted">暂无客户样品进度记录</h3>
+            <p class="mt-1 max-w-sm text-xs text-muted">可点击下方按钮在线批量录入样单，或导入 Excel 表格。</p>
+            <div class="mt-4 flex gap-2">
+              <UButton v-if="canCreateWorkflowSample" color="primary" icon="i-lucide-plus" size="sm" @click="openCreateModal">
+                新建样单
+              </UButton>
+            </div>
+          </div>
 
-    <!-- Read-Only Ledger Grid (All Mutations Go Through Workflow Drawer) -->
-    <div class="table-container-premium min-h-[420px] flex-1 overflow-hidden rounded-xl border border-default bg-[var(--app-surface)] shadow-xs">
-      <TkSampleProgressGrid
-        ref="sampleGridRef"
-        :rows="sampleList"
-        :fields="visibleFieldColumns"
-        :readonly="loading"
-        :view-only="true"
-        :can-remove="canRemove"
-        :groups="visibleColumnGroups"
-        @action="handleGridAction"
-        @filter="handleGridFilter"
+          <ul v-else class="divide-y divide-muted">
+            <li
+              v-for="row in sampleList"
+              :key="row.id"
+              class="cursor-pointer px-4 py-3.5 transition active:bg-muted/40"
+              @click="openRowDrawer(row)"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-mono text-sm font-semibold text-primary">{{ row.sampleNo || `#${row.id}` }}</span>
+                    <UBadge :color="row.sampleSource === 'inhouse' ? 'info' : 'warning'" variant="soft" size="xs">
+                      {{ getSampleSourceLabel(row.sampleSource) }}
+                    </UBadge>
+                    <UBadge v-if="Number(row.roundNo || 1) > 1" color="error" variant="soft" size="xs">
+                      第{{ row.roundNo }}轮
+                    </UBadge>
+                  </div>
+                  <div class="mt-1 truncate font-mono text-sm font-semibold text-highlighted">
+                    {{ row.partNo || '-' }}
+                    <span class="font-normal text-muted">· {{ row.quantity || '-' }} {{ row.unit || 'PCS' }}</span>
+                  </div>
+                </div>
+                <UBadge :color="stageMetaOf(row).color" variant="soft" class="shrink-0">
+                  {{ stageMetaOf(row).label }}
+                </UBadge>
+              </div>
+
+              <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+                <span v-if="userScope.canViewCustomer">{{ row.customerName || '未填客户' }}</span>
+                <span>{{ row.salesperson || '-' }}</span>
+                <span class="font-mono">交期 {{ row.sampleRequiredDate || '-' }}</span>
+                <UBadge v-if="onTimeMetaOf(row)" :color="onTimeMetaOf(row).color" variant="soft" size="xs">
+                  {{ onTimeMetaOf(row).shortLabel }}
+                </UBadge>
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 底部分页条 -->
+        <div v-if="total > 0" class="flex shrink-0 items-center justify-end border-t border-muted bg-elevated/40 px-3 py-1.5">
+          <pagination
+            :total="total"
+            v-model:page="pageModel"
+            v-model:limit="pageSizeModel"
+            @pagination="getList"
+          />
+        </div>
+      </section>
+
+      <!-- 报价单同款：宽屏单头 + 12行类 Excel 表格批量新建弹窗 -->
+      <TkSampleProgressBatchModal
+        v-model="batchModalOpen"
+        :scope="userScope"
+        :default-salesperson="defaultSalespersonName"
+        :can-import="canImport"
+        @saved="handleDrawerSaved"
+      />
+
+      <!-- 4 阶段审批流抽屉（单条编辑 / 流转 / 私有附件 / NG 返工） -->
+      <TkSampleProgressDrawer
+        v-model="drawerOpen"
+        :record="activeDrawerRow"
+        :mode="drawerMode"
+        :scope="userScope"
+        @saved="handleDrawerSaved"
+        @transitioned="handleDrawerTransitioned"
       />
     </div>
-
-    <pagination
-      v-show="total > 0"
-      :total="total"
-      v-model:page="pageModel"
-      v-model:limit="pageSizeModel"
-      class="shrink-0"
-      @pagination="getList"
-    />
-
-    <!-- Batch Create Modal (Header + Multi-Row Table, similar to Quotation) -->
-    <TkSampleProgressBatchModal
-      v-model="batchModalOpen"
-      :scope="userScope"
-      :default-salesperson="defaultSalespersonName"
-      :can-import="canImport"
-      @saved="handleDrawerSaved"
-    />
-
-    <!-- 4-Stage Workflow Drawer (Single Entry for Edit / Transition / Files / Rework) -->
-    <TkSampleProgressDrawer
-      v-model="drawerOpen"
-      :record="activeDrawerRow"
-      :mode="drawerMode"
-      :scope="userScope"
-      @saved="handleDrawerSaved"
-      @transitioned="handleDrawerTransitioned"
-    />
   </div>
 </template>
 
 <script setup name="SampleProgress">
 import { useTkListQuery } from '@ctk-system/composables'
-import { TkSegmented } from '@ctk-system/ui'
 import {
   DEFAULT_RESTRICTED_SCOPE,
-  filterGridColumnsByScopeAndTab,
+  computeOnTimeStatus,
+  getAllowedTransitions,
   getAvailableTabs,
+  getOnTimeStatusMeta,
+  getSampleSourceLabel,
+  getWorkflowStageMeta,
 } from '@/packages/shared/sampleProgressWorkflow.js'
 import {
   DATE_RANGE_PRESETS,
@@ -257,10 +593,8 @@ import {
 } from '@/packages/shared/dateRange'
 import { hasStaticPermission } from '@/router/static-navigation'
 import useUserStore from '@/store/modules/user'
-import TkSampleProgressGrid from '@/packages/ui/TkSampleProgressGrid.vue'
 import TkSampleProgressDrawer from '@/packages/ui/TkSampleProgressDrawer.vue'
 import TkSampleProgressBatchModal from '@/packages/ui/TkSampleProgressBatchModal.vue'
-
 import {
   deleteSampleProgress,
   getSampleProgressMyScope,
@@ -274,19 +608,18 @@ const toast = useToast()
 const { proxy } = getCurrentInstance()
 const userStore = useUserStore()
 const fileInput = ref(null)
-const sampleGridRef = ref(null)
 const importing = ref(false)
-const gridFilterCount = ref(0)
 const activeTab = ref('all')
 const userScope = ref({ ...DEFAULT_RESTRICTED_SCOPE })
 const drawerOpen = ref(false)
 const batchModalOpen = ref(false)
 const drawerMode = ref('view')
 const activeDrawerRow = ref(null)
-const defaultSalespersonName = computed(() => String(userStore.nickName || userStore.name || '').trim())
 const dateRangeOpen = ref(false)
 const calendarMonths = useCalendarMonths()
 const dateRangeCalendar = shallowRef(null)
+const listRowSelection = ref({})
+const defaultSalespersonName = computed(() => String(userStore.nickName || userStore.name || '').trim())
 
 const summary = reactive({
   total: 0,
@@ -315,78 +648,17 @@ const workflowKpiCards = [
 ]
 
 const sourceQuickOptions = [
-  { label: '全部来源', value: '', activeColor: 'primary' },
+  { label: '全部', value: '', activeColor: 'primary' },
   { label: '自产', value: 'inhouse', activeColor: 'info' },
   { label: '外协', value: 'outsource', activeColor: 'warning' },
 ]
 
-const statusItems = [
-  { label: '已登记', value: 'registered' },
-  { label: '采购中', value: 'purchasing' },
-  { label: '待到样', value: 'waiting_sample' },
-  { label: '已到样', value: 'received' },
-  { label: '测试中', value: 'testing' },
-  { label: '已寄出', value: 'shipped' },
-  { label: '已转订单', value: 'converted' },
-  { label: '已关闭', value: 'closed' },
-  { label: '异常', value: 'abnormal' },
-]
 const salespersonFilterItems = ref([{ label: '全部业务员', value: '__all__' }])
 const countryFilterItems = ref([{ label: '全部国家', value: '__all__' }])
-const yesNoItems = [{ label: '是', value: '是' }, { label: '否', value: '否' }]
-const customerTypeItems = ['分销商', '终端客户', '方案商', '品牌商', '其他'].map((value) => ({ label: value, value }))
-const brandRequirementItems = ['CTK', '中性', '其他'].map((value) => ({ label: value, value }))
-const gradeRequirementItems = ['消费级', '工控级', '车规级'].map((value) => ({ label: value, value }))
-const testResultItems = ['OK', 'NG'].map((value) => ({ label: value, value }))
-const orderStatusItems = ['YES', 'NO'].map((value) => ({ label: value, value }))
-
-const fieldColumns = [
-  { key: 'customerReceived', header: '客户是否收样', type: 'select', items: yesNoItems, size: 80, minSize: 72, maxSize: 120 },
-  { key: 'salesperson', header: '业务员', size: 76, minSize: 64, maxSize: 140 },
-  { key: 'country', header: '国家', size: 76, minSize: 64, maxSize: 140 },
-  { key: 'city', header: '城市', size: 74, minSize: 64, maxSize: 140 },
-  { key: 'customerName', header: '客户名称', size: 124, minSize: 96, maxSize: 240 },
-  { key: 'customerType', header: '客户类型', type: 'select', items: customerTypeItems, size: 86, minSize: 76, maxSize: 140 },
-  { key: 'productApplication', header: '产品应用', size: 98, minSize: 80, maxSize: 220 },
-  { key: 'brandRequirement', header: '品牌要求', type: 'select', items: brandRequirementItems, size: 80, minSize: 72, maxSize: 130 },
-  { key: 'gradeRequirement', header: '等级需求', type: 'select', items: gradeRequirementItems, size: 80, minSize: 72, maxSize: 130 },
-  { key: 'partNo', header: 'CTK part NO', size: 136, minSize: 100, maxSize: 240 },
-  { key: 'packageName', header: '封装', size: 84, minSize: 68, maxSize: 150 },
-  { key: 'quantity', header: '数量', type: 'number', size: 78, minSize: 64, maxSize: 140 },
-  { key: 'unit', header: '单位', size: 66, minSize: 56, maxSize: 100 },
-  { key: 'datasheet', header: '规格书', size: 128, minSize: 90, maxSize: 260 },
-  { key: 'sampleOrderDate', header: '样品下单日期', type: 'date', size: 106, minSize: 96, maxSize: 140 },
-  { key: 'sampleRequiredDate', header: '样品需求日', type: 'date', size: 106, minSize: 96, maxSize: 140 },
-  { key: 'buyer', header: '采购员', size: 76, minSize: 64, maxSize: 140 },
-  { key: 'supplierCode', header: '供应商代码(001)', size: 108, minSize: 80, maxSize: 180 },
-  { key: 'chipSize', header: '芯片尺寸', size: 92, minSize: 72, maxSize: 160 },
-  { key: 'waferFactoryCode', header: '晶圆厂代码', size: 98, minSize: 76, maxSize: 180 },
-  { key: 'sampleDueDate', header: '样品交期', type: 'date', size: 106, minSize: 96, maxSize: 140 },
-  { key: 'merchandiser', header: '跟单员', size: 76, minSize: 64, maxSize: 140 },
-  { key: 'actualArrivalQty', header: '实际到样数量', type: 'number', size: 96, minSize: 74, maxSize: 150 },
-  { key: 'deliveryStatus', header: '样品交付情况', size: 112, minSize: 84, maxSize: 220 },
-  { key: 'actualDeliveryDate', header: '实际交期', type: 'date', size: 106, minSize: 96, maxSize: 140 },
-  { key: 'testQty', header: '测样数量', type: 'number', size: 82, minSize: 68, maxSize: 140 },
-  { key: 'retainedQty', header: '留样数量', type: 'number', size: 82, minSize: 68, maxSize: 140 },
-  { key: 'shippingStatus', header: '发走情况', size: 104, minSize: 80, maxSize: 220 },
-  { key: 'testOwner', header: '检测负责人', size: 88, minSize: 70, maxSize: 150 },
-  { key: 'testResult', header: '检测结果（与规格书比较）', type: 'select', items: testResultItems, size: 106, minSize: 80, maxSize: 180 },
-  { key: 'orderStatus', header: '订单情况', type: 'select', items: orderStatusItems, size: 86, minSize: 72, maxSize: 140 },
-  { key: 'remark', header: '备注', type: 'textarea', size: 168, minSize: 110, maxSize: 300 },
-  { key: 'progressStatus', header: '旧流程状态', type: 'select', items: statusItems, size: 94, minSize: 80, maxSize: 150 },
-]
-
-// 表头分区带，对应 Excel「样品客户进度表」的填写人分组；tone 控制明暗双主题自适应配色。
-const sampleColumnGroups = [
-  { name: '业务员填写', tone: 'indigo', color: '#eef2ff', keys: ['salesperson', 'country', 'city', 'customerName', 'customerType', 'productApplication', 'brandRequirement', 'gradeRequirement', 'partNo', 'packageName', 'quantity', 'unit', 'datasheet', 'sampleOrderDate', 'sampleRequiredDate'] },
-  { name: '采购填写', tone: 'emerald', color: '#ecfdf5', keys: ['buyer', 'supplierCode', 'chipSize', 'waferFactoryCode', 'sampleDueDate'] },
-  { name: '跟单填写', tone: 'rose', color: '#fff1f2', keys: ['merchandiser', 'actualArrivalQty', 'deliveryStatus', 'actualDeliveryDate', 'testQty', 'retainedQty', 'shippingStatus', 'testOwner'] },
-  { name: '技术/服务部填写', tone: 'amber', color: '#fffbeb', keys: ['testResult', 'orderStatus'] },
-]
 
 const queryParams = ref({
   pageNum: 1,
-  pageSize: 100,
+  pageSize: 50,
   keyword: '',
   sampleSource: '',
   workflowStage: '',
@@ -405,6 +677,21 @@ watch(availableTabs, (tabs) => {
   }
 })
 
+// 切换顶部角色视角时自动联动对应阶段筛选（点「全部台账」则清空阶段筛选）
+const TAB_STAGE_MAP = {
+  all: '',
+  table1: 'sales_draft',
+  table2: 'pending_purchase',
+  table3: 'pending_merch',
+  table4: 'pending_qc',
+}
+
+watch(activeTab, (tab) => {
+  if (!Object.prototype.hasOwnProperty.call(TAB_STAGE_MAP, tab)) return
+  queryParams.value.overdue = false
+  queryParams.value.workflowStage = TAB_STAGE_MAP[tab]
+})
+
 const activeRoleBadges = computed(() => {
   if (userScope.value?.isFull) return []
   const roles = userScope.value?.roles || {}
@@ -418,18 +705,32 @@ const activeRoleBadges = computed(() => {
 
 const keywordPlaceholder = computed(() => (
   userScope.value?.canViewCustomer
-    ? '客户/样单号/物料/业务员/国家'
-    : '样单号/物料/业务员/国家'
+    ? '搜索样单号、客户、型号或业务员'
+    : '搜索样单号、型号或业务员'
 ))
 
-const gridView = computed(() => filterGridColumnsByScopeAndTab({
-  baseColumns: fieldColumns,
-  baseGroups: sampleColumnGroups,
-  tab: activeTab.value,
-  scope: userScope.value,
-}))
-const visibleFieldColumns = computed(() => gridView.value.columns)
-const visibleColumnGroups = computed(() => gridView.value.groups)
+// 与外贸报价单一致的原生 UTable 列宽与格式
+const listTableUi = {
+  base: 'w-full min-w-[1080px] table-fixed',
+  th: 'px-4 py-2.5 text-xs font-semibold text-muted bg-muted/40',
+  td: 'px-4 py-2.5 align-middle overflow-hidden text-ellipsis text-sm',
+  tr: 'cursor-pointer transition-colors hover:bg-elevated/40',
+}
+
+const tableColumns = computed(() => {
+  const showCustomer = Boolean(userScope.value?.canViewCustomer)
+  return [
+    { id: 'sampleNo', header: '样单号 / 日期', meta: { class: { th: 'w-[18%]' } } },
+    { id: 'partSpec', header: '产品型号 / 规格数量', meta: { class: { th: 'w-[21%]' } } },
+    showCustomer
+      ? { id: 'customerInfo', header: '客户 / 业务员', meta: { class: { th: 'w-[17%]' } } }
+      : { id: 'salespersonInfo', header: '业务员 / 国家', meta: { class: { th: 'w-[12%]' } } },
+    { id: 'delivery', header: '交期 / 准时状态', meta: { class: { th: 'w-[13%]' } } },
+    { id: 'progressDetail', header: '环节进展 / 附件', meta: { class: { th: showCustomer ? 'w-[13%]' : 'w-[18%]' } } },
+    { id: 'workflowStage', header: '管控阶段', meta: { class: { th: 'w-[8%]' } } },
+    { id: 'actions', header: '操作', meta: { class: { th: 'w-[10%] min-w-[168px]', td: 'overflow-visible px-3 whitespace-nowrap' } } },
+  ]
+})
 
 const salespersonFilterValue = computed({
   get: () => queryParams.value.salesperson || '__all__',
@@ -476,12 +777,8 @@ function clearDateRange() {
 }
 
 function isKpiCardActive(card) {
-  if (card.key === 'total') {
-    return !queryParams.value.workflowStage && !queryParams.value.overdue
-  }
-  if (card.key === 'overdue') {
-    return Boolean(queryParams.value.overdue)
-  }
+  if (card.key === 'total') return !queryParams.value.workflowStage && !queryParams.value.overdue
+  if (card.key === 'overdue') return Boolean(queryParams.value.overdue)
   return queryParams.value.workflowStage === card.stage && !queryParams.value.overdue
 }
 
@@ -509,21 +806,71 @@ const canCreateWorkflowSample = computed(() => (
   canAdd.value || Boolean(userScope.value?.isFull || userScope.value?.roles?.sales)
 ))
 
-function handleGridAction({ action, row }) {
-  if (action === 'delete') handleDelete(row)
-  else if (action === 'detail') openRowDrawer(row)
+function stageMetaOf(row) {
+  return getWorkflowStageMeta(row?.workflowStage)
 }
 
-function handleGridFilter(count) {
-  gridFilterCount.value = Number(count) || 0
+function onTimeMetaOf(row) {
+  const code = row?.onTimeStatus || computeOnTimeStatus(row)
+  return getOnTimeStatusMeta(code)
 }
 
-function clearGridFilters() {
-  sampleGridRef.value?.clearAllFilters?.()
-  gridFilterCount.value = 0
+function primaryActionFor(row) {
+  const allowed = getAllowedTransitions(row, userScope.value)
+  if (allowed.canPurchaseSubmit) return { label: '采购办理', color: 'primary', variant: 'solid', icon: 'i-lucide-shopping-bag' }
+  if (allowed.canMerchSubmit) return { label: '跟单办理', color: 'primary', variant: 'solid', icon: 'i-lucide-clipboard-check' }
+  if (allowed.canQcSubmit) return { label: '质检反馈', color: 'primary', variant: 'solid', icon: 'i-lucide-microscope' }
+  if (allowed.canRework) return { label: 'NG返工', color: 'error', variant: 'soft', icon: 'i-lucide-rotate-ccw' }
+  if (allowed.canSubmit) return { label: '提交', color: 'primary', variant: 'soft', icon: 'i-lucide-send' }
+  return null
 }
 
-function openCreateDrawer() {
+function rowMenuItems(row) {
+  const items = []
+  if (canRemove.value && row?.id != null) {
+    items.push([
+      {
+        label: '删除该样单',
+        icon: 'i-lucide-trash-2',
+        color: 'error',
+        onSelect: () => handleDelete(row),
+      },
+    ])
+  }
+  return items
+}
+
+// 行交互：单击选中、再击取消、双击打开办理抽屉（与外贸报价单一致）
+const ROW_IGNORE_SELECTOR = '[data-row-interaction="ignore"], button, a, input, select, textarea'
+let lastClickedRow = null
+let lastClickedTr = null
+
+function handleListSelect(event, row) {
+  if (event?.detail >= 2) return
+  if (event?.target?.closest?.(ROW_IGNORE_SELECTOR)) return
+  const rowKey = String(row.id)
+  const selectedKeys = Object.keys(listRowSelection.value || {}).filter((key) => listRowSelection.value[key])
+  listRowSelection.value = selectedKeys.length === 1 && selectedKeys[0] === rowKey ? {} : { [rowKey]: true }
+  lastClickedRow = row
+  lastClickedTr = event?.currentTarget ?? null
+}
+
+function handleListDblclick(event) {
+  if (event?.target?.closest?.(ROW_IGNORE_SELECTOR)) return
+  const tr = event.target?.closest?.('tbody tr[data-slot="tr"]')
+  if (!tr) return
+  if (lastClickedRow && lastClickedTr === tr) {
+    openRowDrawer(lastClickedRow.original || lastClickedRow)
+    return
+  }
+  const domIndex = Array.from(tr.parentElement?.children || [])
+    .filter((el) => el.matches?.('tr[data-slot="tr"]'))
+    .indexOf(tr)
+  const target = sampleList.value?.[domIndex]
+  if (target) openRowDrawer(target)
+}
+
+function openCreateModal() {
   batchModalOpen.value = true
 }
 
@@ -545,44 +892,21 @@ async function handleDrawerTransitioned() {
   await loadSummary()
 }
 
+async function refreshAll() {
+  await Promise.all([getList(), loadSummary(), loadFilterOptions()])
+}
+
 async function handleDelete(row) {
-  if (!row?.id || !canRemove.value || !window.confirm(`确认删除 ${row.sampleNo || row.partNo || row.id} 吗？`)) return
+  if (!row?.id || !canRemove.value || !window.confirm(`确认删除样单 ${row.sampleNo || row.partNo || row.id} 吗？`)) return
   try {
     await deleteSampleProgress(row.id)
     toast.add({ title: '样品进度已删除', color: 'success' })
-    sampleList.value = sampleList.value.filter((item) => item !== row)
+    sampleList.value = sampleList.value.filter((item) => item.id !== row.id)
     total.value = Math.max(0, total.value - 1)
     await loadSummary()
   } catch (error) {
     toast.add({ title: error?.message || '删除失败', color: 'error' })
   }
-}
-
-async function removeSelectedRows() {
-  if (!canRemove.value) {
-    toast.add({ title: '你没有删除权限', color: 'warning' })
-    return
-  }
-  const indexes = await sampleGridRef.value?.getSelectedRowIndexes?.()
-  if (!indexes?.length) {
-    toast.add({ title: '请先在表格中选中要删除的行', color: 'warning' })
-    return
-  }
-  const selected = indexes.map((index) => sampleList.value[index]).filter((row) => row?.id != null)
-  if (!selected.length) return
-  if (!window.confirm(`确认删除选中的 ${selected.length} 行吗？`)) return
-
-  try {
-    await deleteSampleProgress(selected.map((row) => row.id))
-    toast.add({ title: `已删除 ${selected.length} 行`, color: 'success' })
-    const selectedSet = new Set(selected)
-    sampleList.value = sampleList.value.filter((item) => !selectedSet.has(item))
-    total.value = Math.max(0, total.value - selected.length)
-    await loadSummary()
-  } catch (error) {
-    toast.add({ title: error?.message || '删除失败', color: 'error' })
-  }
-  sampleGridRef.value?.clearSelectedRange?.()
 }
 
 const pageModel = computed({
@@ -608,7 +932,6 @@ async function loadMyScope() {
       }
     }
   } catch (error) {
-    // Fail closed on sensitive fields when scope cannot be resolved.
     userScope.value = { ...DEFAULT_RESTRICTED_SCOPE }
     toast.add({ title: error?.message || '获取字段权限范围失败，已按最小权限脱敏展示', color: 'warning' })
   }
@@ -659,6 +982,7 @@ const { loading, list: sampleList, total, getList, handleQuery, resetQuery } = u
   },
   beforeReset: () => {
     suppressFilterWatch = true
+    activeTab.value = 'all'
     Object.assign(queryParams.value, {
       pageNum: 1,
       keyword: '',

@@ -313,8 +313,9 @@ describe('sampleProgressWorkflow pure calculations', () => {
     expect(pageSource).toContain('absolute inset-0')
     expect(pageSource).toContain('overflow-y-auto')
     expect(pageSource).toContain('UCalendar')
+    expect(pageSource).toContain('<UTable')
+    expect(pageSource).toContain('TkSampleProgressBatchModal')
     expect(pageSource).toContain('TkSampleProgressDrawer')
-    expect(pageSource).toContain(':view-only="true"')
     expect(pageSource).not.toContain('handleAdd')
     expect(pageSource).not.toContain('新增行')
 
