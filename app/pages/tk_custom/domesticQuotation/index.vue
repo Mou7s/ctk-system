@@ -652,11 +652,11 @@
       <template #body>
         <div v-if="detail" class="space-y-3">
           <!-- 抬头信息区 -->
-          <div class="space-y-2">
+          <div class="space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex min-w-0 flex-wrap items-center gap-2">
-                <div class="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary sm:flex">
-                  <UIcon name="i-lucide-building-2" class="h-3.5 w-3.5" />
+                <div class="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary sm:flex">
+                  <UIcon name="i-lucide-building-2" class="h-4 w-4" />
                 </div>
                 <h3 class="min-w-0 break-words text-base font-bold text-highlighted sm:text-lg">{{ detail.customerName || '-' }}</h3>
                 <UBadge :color="statusColor(detail.status)" variant="soft" size="sm">{{ detail.statusLabel }}</UBadge>
@@ -674,127 +674,172 @@
               >下载已审核 Excel</UButton>
             </div>
 
-            <!-- 手机端折叠摘要 -->
-            <div class="space-y-2 sm:hidden">
-              <p class="break-all font-mono text-xs text-muted">{{ detail.quoteNo }}</p>
-              <details class="rounded-lg border border-muted bg-elevated/30">
-                <summary class="cursor-pointer px-3 py-2 text-xs font-medium text-muted">客户与单据信息</summary>
-                <dl class="grid grid-cols-2 gap-3 px-3 pb-3 text-xs">
-                  <div v-for="field in phoneDetailFields" :key="field.label" class="min-w-0">
-                    <dt class="text-muted">{{ field.label }}</dt>
-                    <dd class="mt-1 break-words text-highlighted">{{ field.value || '—' }}</dd>
-                  </div>
-                </dl>
-              </details>
+            <!-- 可视化审批流程步骤条（与外贸统一） -->
+            <TkQuotationApprovalStepper :detail="detail" business-type="DOMESTIC" />
+
+            <!-- 分段 Tab：报价明细 / 修改与审批留痕 -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex items-center gap-0.5 rounded-lg border border-muted bg-muted/40 p-0.5" role="tablist" aria-label="内贸报价单详情视图">
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="detailTab === 'lines'"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition"
+                  :class="detailTab === 'lines' ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted hover:text-default'"
+                  @click="detailTab = 'lines'"
+                >
+                  <UIcon name="i-lucide-table-2" class="size-3.5" />
+                  <span>报价明细</span>
+                  <UBadge color="neutral" variant="subtle" size="2xs">{{ detailLines.length }}</UBadge>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="detailTab === 'history'"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition"
+                  :class="detailTab === 'history' ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted hover:text-default'"
+                  @click="detailTab = 'history'"
+                >
+                  <UIcon name="i-lucide-history" class="size-3.5" />
+                  <span>修改与审批留痕</span>
+                  <UBadge v-if="domesticPriceChangeCount > 0" color="warning" variant="soft" size="2xs">{{ domesticPriceChangeCount }} 次调价</UBadge>
+                  <UBadge v-else-if="detail.revisions?.length" color="neutral" variant="subtle" size="2xs">{{ detail.revisions.length }}</UBadge>
+                </button>
+              </div>
+              <span v-if="latestDomesticRevision" class="hidden max-w-md truncate text-[11px] text-muted sm:inline">
+                最新：{{ latestDomesticRevision.actionLabel }}（{{ latestDomesticRevision.operatorName }} · {{ (latestDomesticRevision.createTime || '').slice(5, 16) }}）
+              </span>
             </div>
 
-            <!-- 桌面端整齐 4 列卡片 -->
-            <dl class="hidden grid-cols-2 gap-x-6 gap-y-2 rounded-xl border border-muted/80 bg-muted/20 px-4 py-2.5 text-xs sm:grid lg:grid-cols-4">
-              <div class="min-w-0"><dt class="text-muted">业务员 / 联系人</dt><dd class="mt-0.5 truncate font-medium text-highlighted">{{ detail.salespersonName || '-' }} / {{ detail.contactText || '-' }}</dd></div>
-              <div><dt class="text-muted">客户性质 / 收款方式</dt><dd class="mt-0.5 font-medium text-highlighted">{{ detail.customerStyle || '-' }} · {{ detail.paymentTerm || '-' }}</dd></div>
-              <div><dt class="text-muted">客户应用</dt><dd class="mt-0.5 truncate text-highlighted" :title="detail.customerApplication">{{ detail.customerApplication || '-' }}</dd></div>
-              <div><dt class="text-muted">报价日期 / 最近更新</dt><dd class="mt-0.5 font-mono tabular-nums text-highlighted">{{ detail.quoteDate || '-' }} · {{ detail.updateTime || '-' }}</dd></div>
-              <div class="sm:col-span-2 lg:col-span-3"><dt class="text-muted">客户地址</dt><dd class="mt-0.5 break-words text-highlighted">{{ detail.customerAddress || '-' }}</dd></div>
-              <div><dt class="text-muted">客户电话</dt><dd class="mt-0.5 font-mono text-highlighted">{{ detail.customerPhone || '-' }}</dd></div>
-            </dl>
+            <template v-if="detailTab === 'lines'">
+              <!-- 手机端折叠摘要 -->
+              <div class="space-y-2 sm:hidden">
+                <p class="break-all font-mono text-xs text-muted">{{ detail.quoteNo }}</p>
+                <details class="rounded-lg border border-muted bg-elevated/30">
+                  <summary class="cursor-pointer px-3 py-2 text-xs font-medium text-muted">客户与单据信息</summary>
+                  <dl class="grid grid-cols-2 gap-3 px-3 pb-3 text-xs">
+                    <div v-for="field in phoneDetailFields" :key="field.label" class="min-w-0">
+                      <dt class="text-muted">{{ field.label }}</dt>
+                      <dd class="mt-1 break-words text-highlighted">{{ field.value || '—' }}</dd>
+                    </div>
+                  </dl>
+                </details>
+              </div>
 
-            <!-- 历史各级审核意见条 -->
-            <div v-if="detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
-              <span v-if="detail.initialComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">初审意见: {{ detail.initialComment }}</span>
-              <span v-if="detail.secondComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">二审意见: {{ detail.secondComment }}</span>
-              <span v-if="detail.finalComment" class="max-w-md truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
-            </div>
+              <!-- 桌面端整齐 4 列卡片 -->
+              <dl class="hidden grid-cols-2 gap-x-6 gap-y-2 rounded-xl border border-muted/80 bg-muted/20 px-4 py-2.5 text-xs sm:grid lg:grid-cols-4">
+                <div class="min-w-0"><dt class="text-muted">业务员 / 联系人</dt><dd class="mt-0.5 truncate font-medium text-highlighted">{{ detail.salespersonName || '-' }} / {{ detail.contactText || '-' }}</dd></div>
+                <div><dt class="text-muted">客户性质 / 收款方式</dt><dd class="mt-0.5 font-medium text-highlighted">{{ detail.customerStyle || '-' }} · {{ detail.paymentTerm || '-' }}</dd></div>
+                <div><dt class="text-muted">客户应用</dt><dd class="mt-0.5 truncate text-highlighted" :title="detail.customerApplication">{{ detail.customerApplication || '-' }}</dd></div>
+                <div><dt class="text-muted">报价日期 / 最近更新</dt><dd class="mt-0.5 font-mono tabular-nums text-highlighted">{{ detail.quoteDate || '-' }} · {{ detail.updateTime || '-' }}</dd></div>
+                <div class="sm:col-span-2 lg:col-span-3"><dt class="text-muted">客户地址</dt><dd class="mt-0.5 break-words text-highlighted">{{ detail.customerAddress || '-' }}</dd></div>
+                <div><dt class="text-muted">客户电话</dt><dd class="mt-0.5 font-mono text-highlighted">{{ detail.customerPhone || '-' }}</dd></div>
+              </dl>
+
+              <!-- 历史各级审核意见条 -->
+              <div v-if="detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span v-if="detail.initialComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">初审意见: {{ detail.initialComment }}</span>
+                <span v-if="detail.secondComment" class="max-w-md truncate rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">二审意见: {{ detail.secondComment }}</span>
+                <span v-if="detail.finalComment" class="max-w-md truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
+              </div>
+            </template>
           </div>
 
-          <!-- 审核态顶部提示条 -->
-          <div v-if="reviewStage" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
-            <span class="flex items-center gap-1.5 font-medium text-highlighted">
-              <UIcon name="i-lucide-clipboard-pen-line" class="size-4 text-primary" />
-              正在进行{{ reviewStageLabel }}：可直接修改下方「本次审核价（元/PCS）」，核对无误后在底部提交结果。
-            </span>
-          </div>
+          <!-- 修改与审批留痕时间线视图 -->
+          <TkQuotationAuditTrail
+            v-if="detailTab === 'history'"
+            :revisions="detail.revisions || []"
+            business-type="DOMESTIC"
+          />
 
-          <!-- 明细表格卡片 -->
-          <section class="overflow-hidden rounded-xl border border-muted bg-elevated/20 shadow-xs">
-            <div class="flex items-center justify-between border-b border-muted bg-elevated/60 px-3.5 py-2 text-xs font-semibold text-highlighted">
-              <span>报价明细（{{ detailLines.length }} 行）</span>
-              <span class="font-normal text-muted">单价单位：含税 元/PCS</span>
+          <template v-else>
+            <!-- 审核态顶部提示条 -->
+            <div v-if="reviewStage" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
+              <span class="flex items-center gap-1.5 font-medium text-highlighted">
+                <UIcon name="i-lucide-clipboard-pen-line" class="size-4 text-primary" />
+                正在进行{{ reviewStageLabel }}：可直接修改下方「本次审核价（元/PCS）」，核对无误后在底部提交结果。
+              </span>
             </div>
-            <TkQuotationLowPriceNotice v-if="detail.status !== 'APPROVED'" class="mx-3 mt-2" business-type="DOMESTIC" :lines="detailLines" :id="detail.id" />
-            <TkDomesticQuotationLineCards class="sm:hidden" :lines="detailLines" :review-stage="reviewStage" :format-price="formatPrice" @review-price="updatePhoneReviewPrice" />
-            <div class="hidden overflow-x-auto sm:block">
-              <table class="w-full min-w-[760px] table-fixed text-sm">
-                <thead class="bg-muted/40 text-left text-xs font-semibold text-muted">
-                  <tr>
-                    <th class="w-12 whitespace-nowrap px-3 py-2.5">序号</th>
-                    <th
-                      v-for="column in domesticColumns"
-                      :key="column.key"
-                      class="px-3 py-2.5"
-                      :style="{ width: detailColumnWidths[column.key] }"
-                      :class="['originalPriceRmb', 'minPackCount'].includes(column.key) ? 'text-right' : ''"
-                    >{{ column.key === 'originalPriceRmb' && reviewStage ? '本次审核价（元/PCS）' : column.label }}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-muted">
-                  <tr v-for="line in detailLines" :key="line.id || line.lineNo" class="hover:bg-elevated/40">
-                    <td class="px-3 py-2.5 align-top font-mono text-xs tabular-nums text-muted">{{ line.lineNo }}</td>
-                    <td
-                      v-for="column in domesticColumns"
-                      :key="column.key"
-                      class="break-words px-3 py-2.5 align-top"
-                      :class="[column.key === 'ctkMpn' ? 'font-medium text-highlighted' : '', ['originalPriceRmb', 'minPackCount'].includes(column.key) ? 'text-right tabular-nums' : '']"
-                    >
-                      <template v-if="column.key === 'originalPriceRmb'">
-                        <div v-if="!domesticQuotationUnit(line.unit)" class="text-xs text-warning">单位待核对（原值）</div>
-                        <div v-if="reviewStage" class="space-y-1.5">
-                          <UInput
-                            v-model="line.reviewPriceRmb"
-                            :disabled="!domesticQuotationUnit(line.unit)"
-                            type="number"
-                            min="0.00001"
-                            step="0.00001"
-                            size="sm"
-                            class="w-full"
-                            :ui="{ base: 'text-right font-mono tabular-nums' }"
-                            :aria-label="`第${line.lineNo}行本次审核价`"
-                          />
-                          <div class="space-y-0.5 text-[11px] text-muted">
-                            <div>原报价 ¥{{ formatPrice(line.originalPriceRmb) }}</div>
-                            <div v-if="reviewStage !== 'initial'">审核前 ¥{{ formatPrice(line.finalPriceRmb ?? line.initialPriceRmb ?? line.originalPriceRmb) }}</div>
-                            <div v-if="reviewPriceDifference(line) !== null && reviewPriceDifference(line) !== 0" class="font-medium text-primary">
-                              较审核前 {{ reviewPriceDifference(line) > 0 ? '+' : '' }}{{ formatPrice(reviewPriceDifference(line)) }} 元
+
+            <!-- 明细表格卡片 -->
+            <section class="overflow-hidden rounded-xl border border-muted bg-elevated/20 shadow-xs">
+              <div class="flex items-center justify-between border-b border-muted bg-elevated/60 px-3.5 py-2 text-xs font-semibold text-highlighted">
+                <span>报价明细（{{ detailLines.length }} 行）</span>
+                <span class="font-normal text-muted">单价单位：含税 元/PCS</span>
+              </div>
+              <TkQuotationLowPriceNotice v-if="detail.status !== 'APPROVED'" class="mx-3 mt-2" business-type="DOMESTIC" :lines="detailLines" :id="detail.id" />
+              <TkDomesticQuotationLineCards class="sm:hidden" :lines="detailLines" :review-stage="reviewStage" :format-price="formatPrice" @review-price="updatePhoneReviewPrice" />
+              <div class="hidden overflow-x-auto sm:block">
+                <table class="w-full min-w-[760px] table-fixed text-sm">
+                  <thead class="bg-muted/40 text-left text-xs font-semibold text-muted">
+                    <tr>
+                      <th class="w-12 whitespace-nowrap px-3 py-2.5">序号</th>
+                      <th
+                        v-for="column in domesticColumns"
+                        :key="column.key"
+                        class="px-3 py-2.5"
+                        :style="{ width: detailColumnWidths[column.key] }"
+                        :class="['originalPriceRmb', 'minPackCount'].includes(column.key) ? 'text-right' : ''"
+                      >{{ column.key === 'originalPriceRmb' && reviewStage ? '本次审核价（元/PCS）' : column.label }}</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-muted">
+                    <tr v-for="line in detailLines" :key="line.id || line.lineNo" class="hover:bg-elevated/40">
+                      <td class="px-3 py-2.5 align-top font-mono text-xs tabular-nums text-muted">{{ line.lineNo }}</td>
+                      <td
+                        v-for="column in domesticColumns"
+                        :key="column.key"
+                        class="break-words px-3 py-2.5 align-top"
+                        :class="[column.key === 'ctkMpn' ? 'font-medium text-highlighted' : '', ['originalPriceRmb', 'minPackCount'].includes(column.key) ? 'text-right tabular-nums' : '']"
+                      >
+                        <template v-if="column.key === 'originalPriceRmb'">
+                          <div v-if="!domesticQuotationUnit(line.unit)" class="text-xs text-warning">单位待核对（原值）</div>
+                          <div v-if="reviewStage" class="space-y-1.5">
+                            <UInput
+                              v-model="line.reviewPriceRmb"
+                              :disabled="!domesticQuotationUnit(line.unit)"
+                              type="number"
+                              min="0.00001"
+                              step="0.00001"
+                              size="sm"
+                              class="w-full"
+                              :ui="{ base: 'text-right font-mono tabular-nums' }"
+                              :aria-label="`第${line.lineNo}行本次审核价`"
+                            />
+                            <div class="space-y-0.5 text-[11px] text-muted">
+                              <div class="flex items-center justify-end gap-1">
+                                <span>原报价 ¥{{ formatPrice(line.originalPriceRmb) }}</span>
+                                <TkQuotationLinePriceTrail
+                                  :trail="domesticPriceTrails[line.lineNo] || []"
+                                  business-type="DOMESTIC"
+                                  :line-no="line.lineNo"
+                                  :ctk-mpn="line.ctkMpn || line.customerMaterialName || ''"
+                                />
+                              </div>
+                              <div v-if="reviewStage !== 'initial'">审核前 ¥{{ formatPrice(line.finalPriceRmb ?? line.initialPriceRmb ?? line.originalPriceRmb) }}</div>
+                              <div v-if="reviewPriceDifference(line) !== null && reviewPriceDifference(line) !== 0" class="font-medium text-primary">
+                                较审核前 {{ reviewPriceDifference(line) > 0 ? '+' : '' }}{{ formatPrice(reviewPriceDifference(line)) }} 元
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        <span v-else class="font-mono font-medium tabular-nums text-highlighted">￥{{ formatPrice(line.finalPriceRmb ?? line.initialPriceRmb ?? line.originalPriceRmb) }}</span>
-                      </template>
-                      <span v-else>{{ line[column.key] || '-' }}<span v-if="column.key === 'minPackCount' && !domesticQuotationUnit(line.unit)" class="ml-1 text-xs text-warning">（单位待核对，原值）</span></span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <!-- 审批记录折叠区 -->
-          <details v-if="detail.revisions?.length" class="group rounded-xl border border-muted bg-elevated/20">
-            <summary class="flex cursor-pointer items-center gap-2 px-3.5 py-2 text-xs font-semibold text-highlighted">
-              <UIcon name="i-lucide-history" class="size-3.5 text-primary" />
-              <span>审批记录</span>
-              <span class="font-normal text-muted">（{{ detail.revisions.length }} 条）</span>
-            </summary>
-            <ol class="divide-y divide-muted border-t border-muted">
-              <li v-for="revision in detail.revisions" :key="revision.id" class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-3.5 py-2 text-xs">
-                <div>
-                  <span class="font-medium text-highlighted">{{ revision.actionLabel || revision.action }}</span>
-                  <span class="ml-2 text-muted">{{ revision.operatorName }}</span>
-                  <p v-if="revision.comment" class="mt-0.5 whitespace-pre-wrap text-muted">{{ revision.comment }}</p>
-                </div>
-                <time class="font-mono text-muted">{{ revision.createTime }}</time>
-              </li>
-            </ol>
-          </details>
+                          <div v-else class="flex items-center justify-end gap-1.5">
+                            <span class="font-mono font-medium tabular-nums text-highlighted">￥{{ formatPrice(line.finalPriceRmb ?? line.initialPriceRmb ?? line.originalPriceRmb) }}</span>
+                            <TkQuotationLinePriceTrail
+                              :trail="domesticPriceTrails[line.lineNo] || []"
+                              business-type="DOMESTIC"
+                              :line-no="line.lineNo"
+                              :ctk-mpn="line.ctkMpn || line.customerMaterialName || ''"
+                            />
+                          </div>
+                        </template>
+                        <span v-else>{{ line[column.key] || '-' }}<span v-if="column.key === 'minPackCount' && !domesticQuotationUnit(line.unit)" class="ml-1 text-xs text-warning">（单位待核对，原值）</span></span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </template>
         </div>
         <div v-else class="py-12 text-center text-sm text-muted">正在加载报价单...</div>
       </template>
@@ -871,7 +916,7 @@ import {
 } from '@/api/tk_custom/domesticQuotation'
 import TkDomesticQuotationGrid from '@/packages/ui/TkDomesticQuotationGrid.vue'
 import TkDomesticQuotationLineCards from '@/packages/ui/TkDomesticQuotationLineCards.vue'
-import { domesticLineToPcs, domesticQuotationUnit, domesticReviewPriceToStored } from '@/packages/shared/domesticQuotationUnits.js'
+import { domesticLineToPcs, domesticPriceToPcs, domesticQuotationUnit, domesticReviewPriceToStored } from '@/packages/shared/domesticQuotationUnits.js'
 import { QUOTATION_CUSTOMER_STYLE_OPTIONS } from '@/packages/shared/quotationOptions.js'
 import TkDomesticQuotationAnalysis from '@/packages/ui/TkDomesticQuotationAnalysis.vue'
 import {
@@ -1392,6 +1437,31 @@ function updatePhoneReviewPrice(id, value) {
 }
 const detailLoading = ref(false)
 const reviewStage = ref('')
+const detailTab = ref('lines')
+const domesticPriceChangeCount = computed(() => (detail.value?.revisions || []).filter((item) => item.hasPriceChange).length)
+const latestDomesticRevision = computed(() => {
+  const list = detail.value?.revisions || []
+  return list.length ? list[list.length - 1] : null
+})
+// 内贸服务端 priceTrails 为存储单位（可能 KPCS），这里按每行原始单位换算成 元/PCS 以与明细表一致
+const domesticPriceTrails = computed(() => {
+  const raw = detail.value?.priceTrails || {}
+  const result = {}
+  for (const line of detailLines.value) {
+    const trail = raw[line.lineNo]
+    if (!Array.isArray(trail) || !trail.length) continue
+    result[line.lineNo] = trail.map((point) => {
+      const converted = domesticPriceToPcs(point.priceRmb, line.sourceUnit)
+      const deltaConverted = point.deltaRmb != null ? domesticPriceToPcs(point.deltaRmb, line.sourceUnit) : null
+      return {
+        ...point,
+        priceRmb: converted ?? point.priceRmb,
+        deltaRmb: deltaConverted != null ? Math.round(deltaConverted * 1e5) / 1e5 : null,
+      }
+    })
+  }
+  return result
+})
 const reviewComment = ref('')
 const reviewing = ref(false)
 const reviewStageLabel = computed(() => ({ initial: '初审', second: '二审', final: '终审' })[reviewStage.value] || '')
@@ -1407,6 +1477,7 @@ async function openRecord(row) {
   detail.value = null
   detailLines.value = []
   reviewStage.value = ''
+  detailTab.value = 'lines'
   try {
     const response = await getDomesticQuotation(row.id)
     if (response?.code !== 200) throw new Error(response?.msg || '报价单详情加载失败')
@@ -1439,6 +1510,7 @@ function reviewStageFor(row) {
 
 async function startReview() {
   if (!canReviewRow(detail.value)) return
+  detailTab.value = 'lines'
   reviewStage.value = reviewStageFor(detail.value)
   reviewComment.value = ''
 }

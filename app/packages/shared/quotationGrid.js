@@ -81,6 +81,21 @@ export function roundQuotationPrice(value) {
   return Math.round((number + Number.EPSILON) * 100) / 100
 }
 
+/**
+ * 清洗单价输入框的即时录入文本：
+ * - 避免使用 UInput type="number" 时被 looseToNumber 吞掉小数点、.0 或末尾 0（如 33. / 33.05 / 33.20）
+ * - 支持中文/全角句号自动转为小数点，仅保留数字与首个小数点，并限制最多 maxDecimals 位小数
+ */
+export function sanitizeQuotationPriceInput(value, maxDecimals = 2) {
+  if (value == null) return ''
+  const str = String(value).replace(/[。．]/g, '.').replace(/[^\d.]/g, '')
+  const dotIndex = str.indexOf('.')
+  if (dotIndex === -1) return str
+  const intPart = str.slice(0, dotIndex)
+  const decPart = str.slice(dotIndex + 1).replace(/\./g, '').slice(0, maxDecimals)
+  return `${intPart}.${decPart}`
+}
+
 /** 汇率保留四位小数 */
 export function roundQuotationRate(value) {
   const number = Number(value)

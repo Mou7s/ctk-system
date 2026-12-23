@@ -52,9 +52,15 @@ async function mountPage() {
   // 测试环境需要显式注册：网格注册真实组件（列名/readonly 都在它身上），
   // 列表 UTable 用桩把 #<列id>-cell 插槽按行渲染出来（插槽契约：row.original = 行数据）
   const grid = await import('../../app/packages/ui/TkQuotationGrid.vue')
+  const stepper = await import('../../app/packages/ui/TkQuotationApprovalStepper.vue')
+  const auditTrail = await import('../../app/packages/ui/TkQuotationAuditTrail.vue')
   const wrapper = mount(page.default, {
     global: {
-      components: { TkQuotationGrid: grid.default },
+      components: {
+        TkQuotationGrid: grid.default,
+        TkQuotationApprovalStepper: stepper.default,
+        TkQuotationAuditTrail: auditTrail.default,
+      },
       stubs: {
         // UModal 用具名插槽，未注册时 body/footer 内容不会被渲染，这里补一个桩
         UModal: { template: '<div class="umodal-stub"><slot name="header" /><slot name="body" /><slot name="footer" /></div>' },

@@ -817,182 +817,234 @@
         <div v-else-if="detail" class="quotation-detail-layout flex flex-1 min-h-0 flex-col overflow-hidden bg-muted/20">
           <!-- 顶部高密度内联状态栏：高仅 ~55px，释放 80%+ 面积给物料明细表 -->
           <div class="shrink-0 border-b border-muted bg-elevated px-3 py-2 sm:px-4 shadow-xs space-y-1.5">
-            <!-- 手机端专用折叠条：保持紧凑单行与展开菜单（兼容手机端审核与测试） -->
-            <div v-if="isPhone" class="space-y-2">
-              <div class="flex items-center gap-3">
-                <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <UIcon name="i-lucide-building-2" class="h-4 w-4" />
-                </div>
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="truncate text-sm font-bold text-highlighted">{{ detail.customerName || '未指定客户' }}</span>
-                    <UBadge :color="statusColor(detail.status)" variant="soft" size="xs">{{ detail.statusLabel }}</UBadge>
+              <!-- 手机端专用 Tab + 折叠条 -->
+              <div v-if="isPhone" class="space-y-2">
+                <div class="flex items-center gap-2.5">
+                  <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <UIcon name="i-lucide-building-2" class="h-4 w-4" />
                   </div>
-                  <div class="mt-0.5 flex items-center gap-2 text-[11px] text-muted">
-                    <span class="truncate font-mono">{{ detail.quoteNo }}</span>
-                    <span class="shrink-0 font-mono">{{ phoneShortTime(detail.createTime) }}</span>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="truncate text-sm font-bold text-highlighted">{{ detail.customerName || '未指定客户' }}</span>
+                      <UBadge :color="statusColor(detail.status)" variant="soft" size="xs">{{ detail.statusLabel }}</UBadge>
+                    </div>
+                    <div class="mt-0.5 flex items-center gap-2 text-[11px] text-muted">
+                      <span class="truncate font-mono">{{ detail.quoteNo }}</span>
+                      <span class="shrink-0 font-mono">{{ phoneShortTime(detail.createTime) }}</span>
+                    </div>
                   </div>
-                </div>
-                <UButton
-                  size="xs"
-                  color="neutral"
-                  variant="outline"
-                  class="min-h-9 shrink-0"
-                  :icon="phoneInfoOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
-                  @click="phoneInfoOpen = !phoneInfoOpen"
-                >
-                  {{ phoneInfoOpen ? '收起' : '条款与信息' }}
-                </UButton>
-              </div>
-
-              <div v-if="phoneInfoOpen" class="space-y-2 rounded-lg border border-muted bg-muted/20 p-2.5 text-xs">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="text-muted">业务员：<span class="font-medium text-highlighted">{{ detail.salespersonName || '未填' }}</span></span>
-                  <UButton v-if="detail.canDownload" color="success" size="xs" variant="soft" icon="i-lucide-download" @click="download(detail.id)">下载 Excel</UButton>
-                </div>
-                <div class="grid grid-cols-2 gap-1.5 text-muted text-[11px]">
-                  <div class="col-span-2 flex flex-wrap items-center gap-1.5 truncate">
-                    <span>终端客户：<b class="text-highlighted font-normal">{{ detail.endUser || '-' }}</b></span>
-                    <UBadge
-                      v-if="detail.endUserConflictCount > 0"
-                      :color="detail.endUserConflictHighestLevel === 'HIGH' ? 'error' : 'warning'"
-                      variant="soft"
-                      size="xs"
-                      :icon="detail.endUserConflictHighestLevel === 'HIGH' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
-                    >
-                      {{ detail.endUserConflictHighestLevel === 'HIGH' ? '确认撞单' : '疑似冲突' }} ({{ detail.endUserConflictCount }})
-                    </UBadge>
-                  </div>
-                  <div>城市 / City：<b class="text-highlighted font-normal">{{ detail.city || '-' }}</b></div>
-                  <div>国家：<b class="text-highlighted font-normal">{{ detail.country || '-' }}</b></div>
-                  <div>客户性质：<b class="text-highlighted font-normal">{{ detail.customerStyle || '-' }}</b></div>
-                  <div>报价日期：<b class="text-highlighted font-normal">{{ detail.quoteDate || '-' }}</b></div>
-                  <div>基准汇率：<b class="text-highlighted font-normal">{{ detail.rate ?? '-' }}</b></div>
-                  <div>贸易条款：<b class="text-highlighted font-normal">{{ detail.deliveryTerms || '-' }}</b></div>
-                  <div>有效期：<b class="text-highlighted font-normal">{{ detail.validity || '-' }}</b></div>
-                  <div class="col-span-2 truncate">付款方式：<b class="text-highlighted font-normal">{{ detail.paymentTerm || '-' }}</b></div>
-                  <div class="col-span-2">联系人：<b class="text-highlighted font-normal">{{ detail.contactText || '-' }}</b></div>
-                </div>
-                <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="border-t border-muted pt-1.5 space-y-1 text-[11px]">
-                  <div v-if="detail.preComment" class="whitespace-pre-wrap break-words text-primary">初审：{{ detail.preComment }}</div>
-                  <div v-if="detail.initialComment" class="whitespace-pre-wrap break-words text-primary">二审：{{ detail.initialComment }}</div>
-                  <div v-if="detail.secondComment" class="whitespace-pre-wrap break-words text-primary">三审：{{ detail.secondComment }}</div>
-                  <div v-if="detail.finalComment" class="whitespace-pre-wrap break-words text-amber-500">终审：{{ detail.finalComment }}</div>
-                </div>
-              </div>
-
-              <!-- 手机端搜索条 -->
-              <div class="flex items-center justify-between gap-2 pt-1 border-t border-muted">
-                <span class="text-xs font-semibold text-highlighted">明细 ({{ editableLines.length }}项)</span>
-                <div class="flex items-center gap-1.5">
                   <UButton
-                    v-if="!phoneSearchOpen"
                     size="xs"
                     color="neutral"
-                    variant="ghost"
-                    icon="i-lucide-search"
-                    aria-label="筛选明细"
-                    @click="openPhoneSearch"
-                  />
-                  <template v-else>
-                    <UInput ref="detailSearchRef" v-model="detailSearch" icon="i-lucide-search" size="xs" placeholder="快速筛选型号、封装、描述…" class="w-full" />
-                    <UButton size="xs" color="neutral" variant="ghost" class="shrink-0" icon="i-lucide-x" aria-label="收起筛选" @click="closePhoneSearch" />
-                  </template>
+                    variant="outline"
+                    class="min-h-9 shrink-0"
+                    :icon="phoneInfoOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                    @click="phoneInfoOpen = !phoneInfoOpen"
+                  >
+                    {{ phoneInfoOpen ? '收起' : '条款与信息' }}
+                  </UButton>
                 </div>
-              </div>
-            </div>
 
-            <!-- 桌面端紧凑高密度抬头区：第一行核心状态与筛选，第二行整齐 5 列商务条款网格 -->
-            <div v-else class="space-y-1.5">
-              <!-- 行 1：客户 + 单号 + 状态 + 业务员 + 搜索 + 导出 -->
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex min-w-0 flex-wrap items-center gap-2">
-                  <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-                    <UIcon name="i-lucide-building-2" class="h-3.5 w-3.5" />
+                <!-- 手机端快捷切换：报价明细 / 修改留痕 -->
+                <div class="flex items-center gap-1 rounded-lg border border-muted bg-muted/40 p-0.5">
+                  <button
+                    type="button"
+                    class="flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition"
+                    :class="!showDetailHistory ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted'"
+                    @click="switchDetailTab('lines')"
+                  >
+                    报价明细（{{ editableLines.length }}）
+                  </button>
+                  <button
+                    type="button"
+                    class="flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition inline-flex items-center justify-center gap-1"
+                    :class="showDetailHistory ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted'"
+                    @click="switchDetailTab('history')"
+                  >
+                    <span>审批留痕</span>
+                    <UBadge v-if="revisionPriceChangeCount > 0" color="warning" variant="soft" size="2xs">调价{{ revisionPriceChangeCount }}</UBadge>
+                    <span v-else-if="detail?.revisions?.length" class="text-[10px] text-muted">({{ detail.revisions.length }})</span>
+                  </button>
+                </div>
+
+                <div v-if="phoneInfoOpen" class="space-y-2 rounded-lg border border-muted bg-muted/20 p-2.5 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-muted">业务员：<span class="font-medium text-highlighted">{{ detail.salespersonName || '未填' }}</span></span>
+                    <UButton v-if="detail.canDownload" color="success" size="xs" variant="soft" icon="i-lucide-download" @click="download(detail.id)">下载 Excel</UButton>
                   </div>
-                  <span class="truncate text-sm font-bold text-highlighted" :title="detail.customerName">{{ detail.customerName || '未指定客户' }}</span>
-                  <UBadge :color="statusColor(detail.status)" variant="soft" size="xs">{{ detail.statusLabel }}</UBadge>
-                  <UBadge
-                    v-if="isDetailNegotiation"
-                    color="warning"
-                    variant="soft"
-                    size="xs"
-                    :title="detail.parentQuoteNo ? `来源单号：${detail.parentQuoteNo}` : ''"
+                  <TkQuotationApprovalStepper :detail="detail" business-type="FOREIGN" />
+                  <div class="grid grid-cols-2 gap-1.5 text-muted text-[11px]">
+                    <div class="col-span-2 flex flex-wrap items-center gap-1.5 truncate">
+                      <span>终端客户：<b class="text-highlighted font-normal">{{ detail.endUser || '-' }}</b></span>
+                      <UBadge
+                        v-if="detail.endUserConflictCount > 0"
+                        :color="detail.endUserConflictHighestLevel === 'HIGH' ? 'error' : 'warning'"
+                        variant="soft"
+                        size="xs"
+                        :icon="detail.endUserConflictHighestLevel === 'HIGH' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
+                      >
+                        {{ detail.endUserConflictHighestLevel === 'HIGH' ? '确认撞单' : '疑似冲突' }} ({{ detail.endUserConflictCount }})
+                      </UBadge>
+                    </div>
+                    <div>城市 / City：<b class="text-highlighted font-normal">{{ detail.city || '-' }}</b></div>
+                    <div>国家：<b class="text-highlighted font-normal">{{ detail.country || '-' }}</b></div>
+                    <div>客户性质：<b class="text-highlighted font-normal">{{ detail.customerStyle || '-' }}</b></div>
+                    <div>报价日期：<b class="text-highlighted font-normal">{{ detail.quoteDate || '-' }}</b></div>
+                    <div>基准汇率：<b class="text-highlighted font-normal">{{ detail.rate ?? '-' }}</b></div>
+                    <div>贸易条款：<b class="text-highlighted font-normal">{{ detail.deliveryTerms || '-' }}</b></div>
+                    <div>有效期：<b class="text-highlighted font-normal">{{ detail.validity || '-' }}</b></div>
+                    <div class="col-span-2 truncate">付款方式：<b class="text-highlighted font-normal">{{ detail.paymentTerm || '-' }}</b></div>
+                    <div class="col-span-2">联系人：<b class="text-highlighted font-normal">{{ detail.contactText || '-' }}</b></div>
+                  </div>
+                  <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="border-t border-muted pt-1.5 space-y-1 text-[11px]">
+                    <div v-if="detail.preComment" class="whitespace-pre-wrap break-words text-primary">初审：{{ detail.preComment }}</div>
+                    <div v-if="detail.initialComment" class="whitespace-pre-wrap break-words text-primary">二审：{{ detail.initialComment }}</div>
+                    <div v-if="detail.secondComment" class="whitespace-pre-wrap break-words text-primary">三审：{{ detail.secondComment }}</div>
+                    <div v-if="detail.finalComment" class="whitespace-pre-wrap break-words text-amber-500">终审：{{ detail.finalComment }}</div>
+                  </div>
+                </div>
+
+                <!-- 手机端搜索条 -->
+                <div v-if="!showDetailHistory" class="flex items-center justify-between gap-2 pt-1 border-t border-muted">
+                  <span class="text-xs font-semibold text-highlighted">明细 ({{ editableLines.length }}项)</span>
+                  <div class="flex items-center gap-1.5">
+                    <UButton
+                      v-if="!phoneSearchOpen"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      icon="i-lucide-search"
+                      aria-label="筛选明细"
+                      @click="openPhoneSearch"
+                    />
+                    <template v-else>
+                      <UInput ref="detailSearchRef" v-model="detailSearch" icon="i-lucide-search" size="xs" placeholder="快速筛选型号、封装、描述…" class="w-full" />
+                      <UButton size="xs" color="neutral" variant="ghost" class="shrink-0" icon="i-lucide-x" aria-label="收起筛选" @click="closePhoneSearch" />
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 桌面端高层次抬头：标题栏 + 审批步骤条 + 分段 Tab（释放明细主视区） -->
+              <div v-else class="space-y-2">
+                <!-- 行 1：客户 + 单号 + 状态 + 业务员 + 导出 -->
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex min-w-0 flex-wrap items-center gap-2">
+                    <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                      <UIcon name="i-lucide-building-2" class="h-4 w-4" />
+                    </div>
+                    <span class="truncate text-sm font-bold text-highlighted" :title="detail.customerName">{{ detail.customerName || '未指定客户' }}</span>
+                    <UBadge :color="statusColor(detail.status)" variant="soft" size="xs">{{ detail.statusLabel }}</UBadge>
+                    <UBadge
+                      v-if="isDetailNegotiation"
+                      color="warning"
+                      variant="soft"
+                      size="xs"
+                      :title="detail.parentQuoteNo ? `来源单号：${detail.parentQuoteNo}` : ''"
+                    >
+                      第{{ detail.quoteRound }}轮议价{{ detail.parentQuoteNo ? ` · 来源 ${detail.parentQuoteNo}` : '' }}
+                    </UBadge>
+                    <span class="font-mono text-xs text-muted" :title="detail.quoteNo">单号：{{ detail.quoteNo }}</span>
+                    <span class="text-xs text-muted">业务员：<span class="font-medium text-highlighted">{{ detail.salespersonName || '-' }}</span></span>
+                    <span class="hidden text-xs text-muted xl:inline">提交时间：<span class="font-mono text-highlighted">{{ detail.createTime || '-' }}</span></span>
+                  </div>
+
+                  <div class="flex shrink-0 items-center gap-2">
+                    <UBadge v-if="zeroPriceLineCount" color="warning" variant="soft" size="xs" icon="i-lucide-triangle-alert">{{ zeroPriceLineCount }} 行单价为 0</UBadge>
+                    <UInput v-if="!showDetailHistory" ref="detailSearchRef" v-model="detailSearch" icon="i-lucide-search" size="xs" placeholder="快速筛选型号、封装、描述…" class="w-48" />
+                    <UButton v-if="detail.canNegotiate" color="warning" size="xs" variant="soft" icon="i-lucide-handshake" @click="openNegotiate(detail)">发起议价</UButton>
+                    <UButton v-if="detail.canDownload" color="success" size="xs" variant="soft" icon="i-lucide-download" @click="download(detail.id)">下载已审核 Excel</UButton>
+                  </div>
+                </div>
+
+                <!-- 行 2：可视化审批流程步骤条 -->
+                <TkQuotationApprovalStepper :detail="detail" business-type="FOREIGN" />
+
+                <!-- 行 3：功能分段 Tab + 最新留痕摘要（点击直接切到完整修改轨迹） -->
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="inline-flex items-center gap-0.5 rounded-lg border border-muted bg-muted/40 p-0.5" role="tablist" aria-label="报价单详情视图">
+                    <button
+                      type="button"
+                      role="tab"
+                      :aria-selected="!showDetailHistory"
+                      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition"
+                      :class="!showDetailHistory ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted hover:text-default'"
+                      @click="switchDetailTab('lines')"
+                    >
+                      <UIcon name="i-lucide-table-2" class="size-3.5" />
+                      <span>报价明细</span>
+                      <UBadge color="neutral" variant="subtle" size="2xs">{{ editableLines.length }}</UBadge>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      :aria-selected="showDetailHistory"
+                      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition"
+                      :class="showDetailHistory ? 'bg-elevated text-highlighted shadow-xs ring-1 ring-default font-semibold' : 'text-muted hover:text-default'"
+                      @click="switchDetailTab('history')"
+                    >
+                      <UIcon name="i-lucide-history" class="size-3.5" />
+                      <span>修改与审批留痕</span>
+                      <UBadge v-if="revisionPriceChangeCount > 0" color="warning" variant="soft" size="2xs">{{ revisionPriceChangeCount }} 次调价</UBadge>
+                      <UBadge v-else-if="detail?.revisions?.length" color="neutral" variant="subtle" size="2xs">{{ detail.revisions.length }}</UBadge>
+                    </button>
+                  </div>
+
+                  <!-- 最新留痕一行摘要：默认收起，点击切换到完整留痕时间线 -->
+                  <button
+                    v-if="detail?.revisions?.length"
+                    type="button"
+                    class="flex max-w-full cursor-pointer items-center gap-2 rounded-lg border border-muted/60 bg-muted/20 px-2.5 py-1 text-left text-xs text-muted transition hover:border-primary/40 hover:bg-muted/40"
+                    @click="revisionOpen = !revisionOpen; detailTab = revisionOpen ? 'history' : 'lines'"
                   >
-                    第{{ detail.quoteRound }}轮议价{{ detail.parentQuoteNo ? ` · 来源 ${detail.parentQuoteNo}` : '' }}
-                  </UBadge>
-                  <span class="font-mono text-xs text-muted" :title="detail.quoteNo">单号：{{ detail.quoteNo }}</span>
-                  <span class="text-xs text-muted">业务员：<span class="font-medium text-highlighted">{{ detail.salespersonName || '-' }}</span></span>
-                  <span class="hidden text-xs text-muted lg:inline">提交时间：<span class="font-mono text-highlighted">{{ detail.createTime || '-' }}</span></span>
-                  <UBadge color="neutral" variant="subtle" size="xs">{{ editableLines.length }} 项产品</UBadge>
+                    <UIcon name="i-lucide-history" class="size-3 shrink-0 text-primary" />
+                    <span class="font-semibold text-highlighted shrink-0">审批留痕</span>
+                    <span class="shrink-0">共 {{ revisionRounds }} 轮</span>
+                    <span v-if="latestRevision" class="truncate text-[11px]">最新：{{ latestRevision.actionLabel }}（{{ latestRevision.operatorName }} · {{ (latestRevision.createTime || '').slice(5, 16) }}）</span>
+                    <UIcon :name="showDetailHistory ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="size-3 shrink-0" />
+                  </button>
                 </div>
 
-                <div class="flex shrink-0 items-center gap-2">
-                  <UBadge v-if="zeroPriceLineCount" color="warning" variant="soft" size="xs" icon="i-lucide-triangle-alert">{{ zeroPriceLineCount }} 行单价为 0</UBadge>
-                  <UInput ref="detailSearchRef" v-model="detailSearch" icon="i-lucide-search" size="xs" placeholder="快速筛选型号、封装、描述…" class="w-48" />
-                  <UButton v-if="detail.canNegotiate" color="warning" size="xs" variant="soft" icon="i-lucide-handshake" @click="openNegotiate(detail)">发起议价</UButton>
-                  <UButton v-if="detail.canDownload" color="success" size="xs" variant="soft" icon="i-lucide-download" @click="download(detail.id)">下载已审核 Excel</UButton>
+                <!-- 商务与客户信息网格（在明细视图展示，切到留痕时自动隐藏把整屏让给时间线） -->
+                <div v-if="!showDetailHistory" class="space-y-1.5">
+                  <div class="grid grid-cols-2 gap-x-4 gap-y-1 rounded-lg border border-muted/70 bg-muted/20 px-3 py-1.5 text-xs text-muted sm:grid-cols-3 lg:grid-cols-5">
+                    <div class="flex min-w-0 items-center gap-1" :title="detail.endUser">
+                      <span class="truncate">终端客户：<b class="text-highlighted font-normal">{{ detail.endUser || '-' }}</b></span>
+                      <UBadge
+                        v-if="detail.endUserConflictCount > 0"
+                        :color="detail.endUserConflictHighestLevel === 'HIGH' ? 'error' : 'warning'"
+                        variant="soft"
+                        size="2xs"
+                        :icon="detail.endUserConflictHighestLevel === 'HIGH' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
+                        class="shrink-0"
+                      >
+                        {{ detail.endUserConflictHighestLevel === 'HIGH' ? '撞单' : '疑似' }} {{ detail.endUserConflictCount }}
+                      </UBadge>
+                    </div>
+                    <div class="truncate">国家：<b class="text-highlighted font-normal">{{ detail.country || '-' }}</b></div>
+                    <div class="truncate">城市 / City：<b class="text-highlighted font-normal">{{ detail.city || '-' }}</b></div>
+                    <div class="truncate">客户性质：<b class="text-highlighted font-normal">{{ detail.customerStyle || '-' }}</b></div>
+                    <div class="truncate" :title="detail.contactText">联系人：<b class="text-highlighted font-normal">{{ detail.contactText || '-' }}</b></div>
+                    <div class="truncate font-mono">报价日期：<b class="text-highlighted font-normal">{{ detail.quoteDate || '-' }}</b></div>
+                    <div class="truncate font-mono">基准汇率：<b class="text-highlighted font-normal">{{ detail.rate ?? '-' }}</b></div>
+                    <div class="truncate">贸易条款：<b class="text-highlighted font-normal">{{ detail.deliveryTerms || '-' }}</b></div>
+                    <div class="truncate">有效期：<b class="text-highlighted font-normal">{{ detail.validity || '-' }}</b></div>
+                    <div class="truncate" :title="detail.paymentTerm">付款方式：<b class="text-highlighted font-normal">{{ detail.paymentTerm || '-' }}</b></div>
+                  </div>
+
+                  <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span v-if="detail.preComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.preComment">初审意见: {{ detail.preComment }}</span>
+                    <span v-if="detail.initialComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">二审意见: {{ detail.initialComment }}</span>
+                    <span v-if="detail.secondComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">三审意见: {{ detail.secondComment }}</span>
+                    <span v-if="detail.finalComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
+                  </div>
                 </div>
               </div>
-
-              <!-- 行 2：对齐 5 列商务与客户信息网格（2 行 × 5 列） -->
-              <div class="grid grid-cols-2 gap-x-4 gap-y-1 rounded-lg border border-muted/70 bg-muted/20 px-3 py-1.5 text-xs text-muted sm:grid-cols-3 lg:grid-cols-5">
-                <div class="flex min-w-0 items-center gap-1" :title="detail.endUser">
-                  <span class="truncate">终端客户：<b class="text-highlighted font-normal">{{ detail.endUser || '-' }}</b></span>
-                  <UBadge
-                    v-if="detail.endUserConflictCount > 0"
-                    :color="detail.endUserConflictHighestLevel === 'HIGH' ? 'error' : 'warning'"
-                    variant="soft"
-                    size="2xs"
-                    :icon="detail.endUserConflictHighestLevel === 'HIGH' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
-                    class="shrink-0"
-                  >
-                    {{ detail.endUserConflictHighestLevel === 'HIGH' ? '撞单' : '疑似' }} {{ detail.endUserConflictCount }}
-                  </UBadge>
-                </div>
-                <div class="truncate">国家：<b class="text-highlighted font-normal">{{ detail.country || '-' }}</b></div>
-                <div class="truncate">城市 / City：<b class="text-highlighted font-normal">{{ detail.city || '-' }}</b></div>
-                <div class="truncate">客户性质：<b class="text-highlighted font-normal">{{ detail.customerStyle || '-' }}</b></div>
-                <div class="truncate" :title="detail.contactText">联系人：<b class="text-highlighted font-normal">{{ detail.contactText || '-' }}</b></div>
-                <div class="truncate font-mono">报价日期：<b class="text-highlighted font-normal">{{ detail.quoteDate || '-' }}</b></div>
-                <div class="truncate font-mono">基准汇率：<b class="text-highlighted font-normal">{{ detail.rate ?? '-' }}</b></div>
-                <div class="truncate">贸易条款：<b class="text-highlighted font-normal">{{ detail.deliveryTerms || '-' }}</b></div>
-                <div class="truncate">有效期：<b class="text-highlighted font-normal">{{ detail.validity || '-' }}</b></div>
-                <div class="truncate" :title="detail.paymentTerm">付款方式：<b class="text-highlighted font-normal">{{ detail.paymentTerm || '-' }}</b></div>
-              </div>
-
-              <div v-if="detail.preComment || detail.initialComment || detail.secondComment || detail.finalComment" class="flex flex-wrap items-center gap-1.5 text-xs">
-                <span v-if="detail.preComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.preComment">初审意见: {{ detail.preComment }}</span>
-                <span v-if="detail.initialComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.initialComment">二审意见: {{ detail.initialComment }}</span>
-                <span v-if="detail.secondComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-primary/5 px-2 py-0.5 text-primary" :title="detail.secondComment">三审意见: {{ detail.secondComment }}</span>
-                <span v-if="detail.finalComment" class="max-w-full whitespace-pre-wrap break-words rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-warning" :title="detail.finalComment">终审意见: {{ detail.finalComment }}</span>
-              </div>
-
-              <!-- 审批留痕：默认收起成一行，展开后显示轮次 -->
-              <div v-if="detail?.revisions?.length" class="rounded border border-muted/60 bg-muted/20">
-                <button type="button" class="flex w-full items-center gap-2 px-2.5 py-1 text-left text-xs text-muted hover:bg-muted/40 transition" @click="revisionOpen = !revisionOpen">
-                  <UIcon name="i-lucide-history" class="h-3 w-3 text-primary shrink-0" />
-                  <span class="font-semibold text-highlighted shrink-0">审批留痕</span>
-                  <span class="shrink-0">共 {{ revisionRounds }} 轮</span>
-                  <span v-if="latestRevision" class="truncate text-[11px]">最新：{{ latestRevision.actionLabel }}（{{ latestRevision.operatorName }} · {{ (latestRevision.createTime || '').slice(5, 16) }}）</span>
-                  <UIcon :name="revisionOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="ml-auto h-3 w-3 shrink-0" />
-                </button>
-                <ol v-if="revisionOpen" class="space-y-1 border-t border-muted/60 px-2.5 py-1.5 text-xs">
-                  <li v-for="(item, index) in detail.revisions" :key="item.id" class="flex flex-wrap items-center gap-1.5">
-                    <UBadge v-if="index === 0 || item.round !== detail.revisions[index - 1].round" color="neutral" variant="soft" size="xs">第 {{ item.round }} 轮</UBadge>
-                    <span class="font-mono text-muted">{{ (item.createTime || '').slice(5, 16) }}</span>
-                    <span class="font-medium text-highlighted">{{ item.operatorName }}</span>
-                    <span>{{ item.actionLabel }}</span>
-                    <span v-if="item.comment" class="text-muted">· {{ item.comment }}</span>
-                  </li>
-                </ol>
-              </div>
-            </div>
           </div>
 
           <!-- 审核态专属指引横幅：突出可改单价的视觉示能与改动统计 -->
           <div
-            v-if="reviewStage"
+            v-if="reviewStage && !showDetailHistory"
             class="shrink-0 border-b border-primary/20 bg-primary/5 px-4 py-2 text-xs transition-all"
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1030,45 +1082,57 @@
             </div>
           </div>
 
-          <!-- 终端客户冲突提示横幅：分级展示命中依据；审核视角额外展示冲突单据明细 -->
-          <TkQuotationEndUserConflictNotice
-            v-if="detail && detail.endUserConflictCount > 0"
-            mode="banner"
-            :end-user="detail.endUser || ''"
-            :highest-level="detail.endUserConflictHighestLevel || 'NONE'"
-            :conflict-count="detail.endUserConflictCount || 0"
-            :conflict-salespersons="detail.endUserConflictSalespersons || []"
-            :items="detail.endUserConflictItems || []"
-            :conflicts="detail.endUserConflicts || []"
-          />
-
-          <!-- 中间唯一滚动区：桌面走 RevoGrid 的范围选择与剪贴板；手机没有鼠标语义（双击/框选/Ctrl+V），换成只读卡片 -->
-          <TkQuotationLowPriceNotice v-if="detail && detail.status !== 'APPROVED'" class="mx-4 mt-2" :lines="editableLines" :id="detail.id" />
-          <div class="quotation-detail-lines min-h-0 flex-1 overflow-hidden">
-            <TkQuotationLineCards
-              v-if="isPhone"
-              :lines="filteredLines"
-              :country="detail?.country || ''"
-              empty-text="没有匹配的明细行"
-              :review-price-editable="Boolean(reviewStage)"
-              @update:review-price="updateReviewPrice"
-            />
-            <TkQuotationGrid
-              v-else
-              :lines="filteredLines"
-              :rate="Number(detail?.rate) || 6.7"
-              :country="detail?.country || ''"
-              :negotiation="isDetailNegotiation"
-              :column-order="isDetailNegotiation ? QUOTATION_GRID_NEGOTIATION_DISPLAY_COLUMN_PROPS : QUOTATION_GRID_DISPLAY_COLUMN_PROPS"
-              dropdown-append-to=".quotation-detail-modal-content"
-              :readonly="true"
-              :review-price-editable="Boolean(reviewStage)"
-              @update:review-price="updateReviewPrice"
-              @edit="handleDetailGridEdit"
-              @history="handleDetailGridHistory"
-              @update:lines="handleDetailGridUpdate"
+          <!-- 修改与审批留痕视图：占满详情主体，清晰展示从业务员初始录入到各级审批员的所有改动 -->
+          <div v-if="showDetailHistory" class="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+            <TkQuotationAuditTrail
+              :revisions="detail?.revisions || []"
+              business-type="FOREIGN"
             />
           </div>
+
+          <template v-else>
+            <!-- 终端客户冲突提示横幅：分级展示命中依据；审核视角额外展示冲突单据明细 -->
+            <TkQuotationEndUserConflictNotice
+              v-if="detail && detail.endUserConflictCount > 0"
+              mode="banner"
+              :end-user="detail.endUser || ''"
+              :highest-level="detail.endUserConflictHighestLevel || 'NONE'"
+              :conflict-count="detail.endUserConflictCount || 0"
+              :conflict-salespersons="detail.endUserConflictSalespersons || []"
+              :items="detail.endUserConflictItems || []"
+              :conflicts="detail.endUserConflicts || []"
+            />
+
+            <!-- 中间唯一滚动区：桌面走 RevoGrid 的范围选择与剪贴板；手机没有鼠标语义（双击/框选/Ctrl+V），换成只读卡片 -->
+            <TkQuotationLowPriceNotice v-if="detail && detail.status !== 'APPROVED'" class="mx-4 mt-2" :lines="editableLines" :id="detail.id" />
+            <div class="quotation-detail-lines min-h-0 flex-1 overflow-hidden">
+              <TkQuotationLineCards
+                v-if="isPhone"
+                :lines="filteredLines"
+                :country="detail?.country || ''"
+                :price-trails="detail?.priceTrails || {}"
+                empty-text="没有匹配的明细行"
+                :review-price-editable="Boolean(reviewStage)"
+                @update:review-price="updateReviewPrice"
+              />
+              <TkQuotationGrid
+                v-else
+                :lines="filteredLines"
+                :rate="Number(detail?.rate) || 6.7"
+                :country="detail?.country || ''"
+                :price-trails="detail?.priceTrails || {}"
+                :negotiation="isDetailNegotiation"
+                :column-order="isDetailNegotiation ? QUOTATION_GRID_NEGOTIATION_DISPLAY_COLUMN_PROPS : QUOTATION_GRID_DISPLAY_COLUMN_PROPS"
+                dropdown-append-to=".quotation-detail-modal-content"
+                :readonly="true"
+                :review-price-editable="Boolean(reviewStage)"
+                @update:review-price="updateReviewPrice"
+                @edit="handleDetailGridEdit"
+                @history="handleDetailGridHistory"
+                @update:lines="handleDetailGridUpdate"
+              />
+            </div>
+          </template>
         </div>
       </template>
       <template #footer>
@@ -1799,8 +1863,16 @@ const latestRevision = computed(() => {
   const list = detail.value?.revisions || []
   return list.length ? list[list.length - 1] : null
 })
+const revisionPriceChangeCount = computed(() => (detail.value?.revisions || [])
+  .filter((item) => item.hasPriceChange).length)
 // 留痕默认收起：常驻铺开会挤掉明细表格的可视行数（小屏尤其明显）
 const revisionOpen = ref(false)
+const detailTab = ref('lines')
+const showDetailHistory = computed(() => detailTab.value === 'history' || revisionOpen.value)
+function switchDetailTab(tab) {
+  detailTab.value = tab
+  revisionOpen.value = tab === 'history'
+}
 // 审核打开时的快照：提交时只发送与快照不一致的行价格与条款，未改动的不发送
 const detailSnapshot = ref(null)
 
@@ -3068,6 +3140,7 @@ async function openRecord(row) {
   reviewCommentError.value = ''
   pendingReviewAction.value = ''
   revisionOpen.value = false
+  detailTab.value = 'lines'
   // 每次打开都回到「摘要 + 收起」：上次展开的条款不该带到下一张单
   phoneInfoOpen.value = false
   phoneSearchOpen.value = false
@@ -3105,6 +3178,7 @@ function closeDetail() {
   reviewCommentError.value = ''
   pendingReviewAction.value = ''
   revisionOpen.value = false
+  detailTab.value = 'lines'
   phoneInfoOpen.value = false
   phoneSearchOpen.value = false
   detailHistory.clear()
@@ -3113,6 +3187,8 @@ function closeDetail() {
 
 // 进入审核态：审核人只读明细与条款，填意见后选「通过」或「退回业务员」
 function startReview() {
+  detailTab.value = 'lines'
+  revisionOpen.value = false
   reviewStage.value = detail.value?.canFinalReview
     ? 'final'
     : detail.value?.canSecondReview

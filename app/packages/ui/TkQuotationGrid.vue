@@ -84,13 +84,12 @@
                 <div class="flex min-w-0 items-center gap-0.5">
                   <div class="relative min-w-0 flex-1">
                     <UInput
-                      :model-value="row.reviewPriceRmb"
-                      type="number"
-                      min="0.01"
-                      step="0.01"
+                      :model-value="row.reviewPriceRmb ?? ''"
+                      type="text"
+                      inputmode="decimal"
                       size="xs"
                       :ui="{
-                        base: '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none pl-4 pr-5 font-mono text-xs transition-colors'
+                        base: 'pl-4 pr-5 font-mono text-xs transition-colors'
                       }"
                       :class="[
                         'w-full rounded shadow-2xs',
@@ -99,7 +98,8 @@
                           : 'border-primary/40 bg-surface/90 hover:border-primary hover:bg-elevated focus-visible:ring-1 focus-visible:ring-primary'
                       ]"
                       :aria-label="`第${row.lineNo}行人民币单价`"
-                      @update:model-value="priceRmb => emit('update:review-price', { id: row.id, lineNo: row.lineNo, priceRmb })"
+                      @input="onDecimalNativeInput"
+                      @update:model-value="priceRmb => emit('update:review-price', { id: row.id, lineNo: row.lineNo, priceRmb: sanitizeQuotationPriceInput(priceRmb) })"
                     />
                     <span class="absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-medium text-muted select-none pointer-events-none">¥</span>
                     <UIcon
@@ -118,6 +118,12 @@
                     </button>
                   </div>
                   <TkQuotationHistoryPrices v-if="row.ctkMpn" :ctk-mpn="row.ctkMpn" :country="resolveHistoryCountry(row.country)" />
+                  <TkQuotationLinePriceTrail
+                    :trail="priceTrails?.[row.lineNo] || []"
+                    business-type="FOREIGN"
+                    :line-no="row.lineNo"
+                    :ctk-mpn="row.ctkMpn || ''"
+                  />
                 </div>
                 <div v-if="isPriceModified(row)" class="flex items-center justify-between text-[10px] leading-tight px-0.5">
                   <span class="text-muted truncate line-through" :title="`原始单价：¥${getBasePrice(row)}`">¥{{ getBasePrice(row) }}</span>
@@ -126,10 +132,17 @@
               </div>
               <div
                 v-else-if="readonly"
-                class="truncate px-2 py-1"
+                class="flex items-center justify-between gap-1 truncate px-2 py-1"
                 :class="col.prop === 'customerTargetPriceRmb' ? 'font-mono font-medium text-amber-600 dark:text-amber-400' : col.prop === 'prevFinalPriceRmb' ? 'font-mono text-muted' : 'text-highlighted'"
               >
-                {{ formatReadonlyCell(col.prop, row) }}
+                <span class="truncate">{{ formatReadonlyCell(col.prop, row) }}</span>
+                <TkQuotationLinePriceTrail
+                  v-if="col.prop === 'displayPriceRmb' || col.prop === 'originalPriceRmb'"
+                  :trail="priceTrails?.[row.lineNo] || []"
+                  business-type="FOREIGN"
+                  :line-no="row.lineNo"
+                  :ctk-mpn="row.ctkMpn || ''"
+                />
               </div>
 
               <!-- 议价参考列：上次终审价（只读） -->
@@ -143,16 +156,17 @@
               <template v-else-if="col.prop === 'customerTargetPriceRmb'">
                 <UInput
                   :ref="el => setInputRef(el, rowIndex, colIndex)"
-                  :model-value="row.customerTargetPriceRmb ?? ''"
+                  :model-value="getPriceInputValue(rowIndex, row.customerTargetPriceRmb, 'customerTargetPriceRmb')"
                   size="xs"
                   variant="none"
-                  type="number"
-                  step="0.01"
-                  :ui="{ base: '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none' }"
+                  type="text"
+                  inputmode="decimal"
                   class="w-full font-mono text-xs focus:bg-elevated hover:bg-muted/20 focus-visible:ring-1 focus-visible:ring-amber-500 rounded transition-all"
                   placeholder="目标价"
-                  @update:model-value="val => handleCellUpdate(rowIndex, 'customerTargetPriceRmb', val)"
-                  @focus="handleCellFocus(rowIndex, colIndex)"
+                  @input="onDecimalNativeInput"
+                  @update:model-value="val => handlePriceInput(rowIndex, val, 'customerTargetPriceRmb')"
+                  @focus="handlePriceFocus(rowIndex, colIndex, 'customerTargetPriceRmb')"
+                  @blur="handlePriceBlur(rowIndex, 'customerTargetPriceRmb')"
                   @keydown.enter.prevent="handleEnterKey(rowIndex, colIndex)"
                 />
               </template>
@@ -285,17 +299,17 @@
                 <div class="relative flex items-center w-full">
                   <UInput
                     :ref="el => setInputRef(el, rowIndex, colIndex)"
-                    :model-value="getPriceInputValue(rowIndex, row.originalPriceRmb)"
+                    :model-value="getPriceInputValue(rowIndex, row.originalPriceRmb, 'originalPriceRmb')"
                     size="xs"
                     variant="none"
-                    type="number"
-                    step="0.01"
-                    :ui="{ base: '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none' }"
+                    type="text"
+                    inputmode="decimal"
                     class="w-full font-mono text-xs focus:bg-elevated hover:bg-muted/20 focus-visible:ring-1 focus-visible:ring-primary rounded transition-all"
                     placeholder="0"
-                    @update:model-value="val => handlePriceInput(rowIndex, val)"
-                    @focus="handlePriceFocus(rowIndex, colIndex)"
-                    @blur="handlePriceBlur(rowIndex)"
+                    @input="onDecimalNativeInput"
+                    @update:model-value="val => handlePriceInput(rowIndex, val, 'originalPriceRmb')"
+                    @focus="handlePriceFocus(rowIndex, colIndex, 'originalPriceRmb')"
+                    @blur="handlePriceBlur(rowIndex, 'originalPriceRmb')"
                     @keydown.enter.prevent="handleEnterKey(rowIndex, colIndex)"
                   >
                     <template v-if="hasHistoryPrices(row.ctkMpn, row.country)" #trailing>
@@ -548,6 +562,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import TkQuotationHistoryPrices from './TkQuotationHistoryPrices.vue'
+import TkQuotationLinePriceTrail from './TkQuotationLinePriceTrail.vue'
 
 // 纯本地虚拟桩组件：仅供已有单元测试 findComponent 契约断言，彻底消除 @revolist/vue3-datagrid 真实脚本和水印
 const VGrid = {
@@ -568,6 +583,7 @@ import {
   computeQuotationUsdKpcs,
   computeQuotationUsdPc,
   formatQuotationUsdPc,
+  sanitizeQuotationPriceInput,
 } from '@ctk-system/shared'
 import { isQuotationMultiCellPaste, normalizeQuotationClipboardText } from './quotationGridPaste.js'
 import { getSelectedRowIndexes as pickSelectedRowIndexes } from './quotationGridSelection.js'
@@ -590,6 +606,8 @@ const props = defineProps({
   country: { type: String, default: '' },
   // 是否为二次/多轮议价单：展示「上次终审价(只读)」与「客户目标价」列
   negotiation: { type: Boolean, default: false },
+  // 每行单价修改轨迹（由服务端 revision snapshot diff 计算）
+  priceTrails: { type: Object, default: () => ({}) },
 })
 
 const emit = defineEmits(['update:lines', 'update:review-price', 'edit', 'before-paste', 'history', 'option-edit'])
@@ -683,36 +701,47 @@ function closeHistoryPopover(rowIndex) {
   }
 }
 
-function getPriceInputValue(rowIndex, canonicalValue) {
-  const draft = priceInputDraft.value
-  return draft?.rowIndex === rowIndex ? draft.value : (canonicalValue ?? '')
+function onDecimalNativeInput(event) {
+  const target = event?.target
+  if (!target) return
+  const sanitized = sanitizeQuotationPriceInput(target.value)
+  if (target.value !== sanitized) {
+    target.value = sanitized
+  }
 }
 
-function handlePriceFocus(rowIndex, colIndex) {
+function getPriceInputValue(rowIndex, canonicalValue, prop = 'originalPriceRmb') {
+  const draft = priceInputDraft.value
+  return draft?.rowIndex === rowIndex && draft?.prop === prop ? draft.value : (canonicalValue ?? '')
+}
+
+function handlePriceFocus(rowIndex, colIndex, prop = 'originalPriceRmb') {
   handleCellFocus(rowIndex, colIndex)
   const currentRow = source.value?.[rowIndex] || {}
   priceInputDraft.value = {
     rowIndex,
-    value: String(currentRow.originalPriceRmb ?? ''),
+    prop,
+    value: String(currentRow[prop] ?? ''),
   }
-  if (currentRow.ctkMpn) {
+  if (prop === 'originalPriceRmb' && currentRow.ctkMpn) {
     void fetchHistoryPrices(currentRow.ctkMpn, currentRow.country)
   }
 }
 
-function handlePriceInput(rowIndex, value) {
-  const rawValue = value == null ? '' : String(value)
-  priceInputDraft.value = { rowIndex, value: rawValue }
-  handleCellUpdate(rowIndex, 'originalPriceRmb', rawValue)
+function handlePriceInput(rowIndex, value, prop = 'originalPriceRmb') {
+  const rawValue = sanitizeQuotationPriceInput(value)
+  priceInputDraft.value = { rowIndex, prop, value: rawValue }
+  handleCellUpdate(rowIndex, prop, rawValue)
 }
 
-function handlePriceBlur(rowIndex) {
-  if (priceInputDraft.value?.rowIndex === rowIndex) {
+function handlePriceBlur(rowIndex, prop = 'originalPriceRmb') {
+  if (priceInputDraft.value?.rowIndex === rowIndex && priceInputDraft.value?.prop === prop) {
     priceInputDraft.value = null
   }
 }
 
 function applyHistoryPrice(rowIndex, colIndex, price) {
+  priceInputDraft.value = null
   handleCellUpdate(rowIndex, 'originalPriceRmb', price)
   closeHistoryPopover(rowIndex)
   focusCell({ row: rowIndex, column: colIndex })

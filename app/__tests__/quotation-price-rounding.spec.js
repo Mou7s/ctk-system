@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx/xlsx.mjs'
 import { describe, expect, it } from 'vitest'
-import { applyQuotationGridEdit, buildQuotationGridSource, computeQuotationUsdPc, parseQuotationPaste } from '@ctk-system/shared'
+import { applyQuotationGridEdit, buildQuotationGridSource, computeQuotationUsdPc, parseQuotationPaste, sanitizeQuotationPriceInput } from '@ctk-system/shared'
 import { parseQuotationWorkbook } from '../../server/utils/quotation-parser.ts'
 
 // 用户口径（2026-09-14）：人民币/美元单价一律保留两位小数，显示与保存同口径。
@@ -140,5 +140,17 @@ describe('quotation price keeps two decimals', () => {
 
     expect(nextLines[0].originalPriceRmb).toBe(55.01)
     expect(buildQuotationGridSource(nextLines)[0].originalPriceRmb).toBe('55.01')
+  })
+
+  it('preserves intermediate decimal input states and clamps to two decimals', () => {
+    expect(sanitizeQuotationPriceInput('33.')).toBe('33.')
+    expect(sanitizeQuotationPriceInput('33.0')).toBe('33.0')
+    expect(sanitizeQuotationPriceInput('33.05')).toBe('33.05')
+    expect(sanitizeQuotationPriceInput('33.20')).toBe('33.20')
+    expect(sanitizeQuotationPriceInput('33.259')).toBe('33.25')
+    expect(sanitizeQuotationPriceInput('33..25')).toBe('33.25')
+    expect(sanitizeQuotationPriceInput('33。25')).toBe('33.25')
+    expect(sanitizeQuotationPriceInput('¥33.25')).toBe('33.25')
+    expect(sanitizeQuotationPriceInput('')).toBe('')
   })
 })

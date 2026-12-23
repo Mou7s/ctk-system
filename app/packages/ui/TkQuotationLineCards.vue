@@ -56,12 +56,11 @@
               <div class="flex items-center gap-1">
                 <div class="relative flex items-center">
                   <UInput
-                    :model-value="model.reviewPriceRmb"
-                    type="number"
-                    min="0.01"
-                    step="0.01"
+                    :model-value="model.reviewPriceRmb ?? ''"
+                    type="text"
+                    inputmode="decimal"
                     size="xs"
-                    :ui="{ base: '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none pl-4 pr-5 font-mono text-xs' }"
+                    :ui="{ base: 'pl-4 pr-5 font-mono text-xs' }"
                     :class="[
                       'w-28 font-mono rounded shadow-2xs',
                       isCardPriceModified(model)
@@ -69,7 +68,8 @@
                         : 'border-primary/40 bg-surface/90 focus-visible:ring-1 focus-visible:ring-primary'
                     ]"
                     :aria-label="`第${model.lineNo}行人民币单价`"
-                    @update:model-value="priceRmb => emit('update:review-price', { id: model.key.startsWith('id:') ? Number(model.key.slice(3)) : null, lineNo: model.lineNo, priceRmb })"
+                    @input="onDecimalNativeInput"
+                    @update:model-value="priceRmb => emit('update:review-price', { id: model.key.startsWith('id:') ? Number(model.key.slice(3)) : null, lineNo: model.lineNo, priceRmb: sanitizeQuotationPriceInput(priceRmb) })"
                   />
                   <span class="absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-medium text-muted pointer-events-none">¥</span>
                   <UIcon
@@ -88,13 +88,28 @@
                   </button>
                 </div>
                 <TkQuotationHistoryPrices v-if="model.title !== '-'" :ctk-mpn="model.title" :country="props.country" />
+                <TkQuotationLinePriceTrail
+                  :trail="priceTrails?.[model.lineNo] || []"
+                  business-type="FOREIGN"
+                  :line-no="model.lineNo"
+                  :ctk-mpn="model.title !== '-' ? model.title : ''"
+                />
               </div>
               <div v-if="isCardPriceModified(model)" class="text-[10px] text-muted flex items-center gap-1">
                 <span class="line-through">原: ¥{{ getCardBasePrice(model) }}</span>
                 <span class="text-amber-600 dark:text-amber-400 font-medium">已改</span>
               </div>
             </dd>
-            <dd v-else class="min-w-0 truncate font-mono font-semibold tabular-nums" :class="metricClass(metric)">{{ metric.value }}</dd>
+            <dd v-else class="min-w-0 flex items-center justify-end gap-1 truncate font-mono font-semibold tabular-nums" :class="metricClass(metric)">
+              <span class="truncate">{{ metric.value }}</span>
+              <TkQuotationLinePriceTrail
+                v-if="metric.key === 'originalPriceRmb'"
+                :trail="priceTrails?.[model.lineNo] || []"
+                business-type="FOREIGN"
+                :line-no="model.lineNo"
+                :ctk-mpn="model.title !== '-' ? model.title : ''"
+              />
+            </dd>
           </div>
         </dl>
 
@@ -129,8 +144,9 @@
 // 展示模型全部来自 @ctk-system/shared 的 buildQuotationLineCardModel，
 // 这里只负责渲染与展开收起，不做任何取值/格式化判断。
 import { computed, ref } from 'vue'
-import { buildQuotationLineCardModels } from '@ctk-system/shared'
+import { buildQuotationLineCardModels, sanitizeQuotationPriceInput } from '@ctk-system/shared'
 import TkQuotationHistoryPrices from './TkQuotationHistoryPrices.vue'
+import TkQuotationLinePriceTrail from './TkQuotationLinePriceTrail.vue'
 
 const props = defineProps({
   lines: { type: Array, default: () => [] },
@@ -139,6 +155,7 @@ const props = defineProps({
   editable: { type: Boolean, default: false },
   reviewPriceEditable: { type: Boolean, default: false },
   country: { type: String, default: '' },
+  priceTrails: { type: Object, default: () => ({}) },
 })
 
 const emit = defineEmits(['edit-line', 'update:review-price'])
@@ -167,6 +184,15 @@ function metricClass(metric) {
   if (metric.zero) return 'text-amber-600 dark:text-amber-400'
   if (metric.missing) return 'text-app-muted'
   return 'text-app-text'
+}
+
+function onDecimalNativeInput(event) {
+  const target = event?.target
+  if (!target) return
+  const sanitized = sanitizeQuotationPriceInput(target.value)
+  if (target.value !== sanitized) {
+    target.value = sanitized
+  }
 }
 
 function getCardBasePrice(model) {

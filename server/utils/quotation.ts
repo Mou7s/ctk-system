@@ -33,6 +33,7 @@ import {
   toMaskedEndUserConflictItems,
 } from './quotation-end-user-conflict'
 import { quotationPriceAdjustment } from '../../app/packages/shared/quotationAnalysis'
+import { buildQuotationRevisionDiffs } from './quotation-diff'
 import {
   attachQuotationApprovedNotify,
   attachQuotationNotify,
@@ -350,62 +351,6 @@ function mapLineRow(row: any) {
   }
 }
 
-function mapRevisionRow(row: any, businessType: QuotationBusinessType = 'FOREIGN') {
-  const actionLabels: Record<string, string> = businessType === 'DOMESTIC'
-    ? {
-        UPLOAD: '上传报价单',
-        DRAFT_SAVE: '保存报价单草稿',
-        SUBMIT_INITIAL: '提交初审',
-        APPROVE_INITIAL: '初审通过并提交二审',
-        APPROVE_INITIAL_TO_FINAL: '初审通过并提交终审',
-        APPROVE_SECOND: '二审通过并提交终审',
-        RETURN_BY_INITIAL: '初审退回业务员',
-        RETURN_BY_SECOND: '二审退回业务员',
-        RETURN_BY_FINAL: '终审退回业务员',
-        APPROVE_FINAL: '终审通过',
-        UNDO_INITIAL: '撤销初审通过',
-        UNDO_SECOND: '撤销二审通过',
-        UNDO_FINAL: '撤销终审通过',
-        WITHDRAW_TO_DRAFT: '撤回为草稿',
-        // 旧口径的历史动作，只为展示存量留痕而保留
-        RESUBMIT_FINAL: '退回后再次提交终审',
-        RETURN_TO_INITIAL: '退回初审',
-        RETURN_TO_SECOND: '退回二审',
-      }
-    : {
-        UPLOAD: '上传报价单',
-        DRAFT_SAVE: '保存报价单草稿',
-        SUBMIT_INITIAL: '提交初审',
-        APPROVE_PRE_REVIEW: '初审通过并提交二审',
-        APPROVE_INITIAL: '二审通过并提交三审',
-        APPROVE_INITIAL_TO_FINAL: '二审通过并提交终审',
-        APPROVE_SECOND: '三审通过并提交终审',
-        RETURN_BY_PRE_REVIEW: '初审退回业务员',
-        RETURN_BY_INITIAL: '二审退回业务员',
-        RETURN_BY_SECOND: '三审退回业务员',
-        RETURN_BY_FINAL: '终审退回业务员',
-        APPROVE_FINAL: '终审通过',
-        UNDO_PRE_REVIEW: '撤销初审通过',
-        UNDO_INITIAL: '撤销二审通过',
-        UNDO_SECOND: '撤销三审通过',
-        UNDO_FINAL: '撤销终审通过',
-        WITHDRAW_TO_DRAFT: '撤回为草稿',
-        // 旧口径的历史动作，只为展示存量留痕而保留
-        RESUBMIT_FINAL: '退回后再次提交终审',
-        RETURN_TO_INITIAL: '退回初审',
-        RETURN_TO_SECOND: '退回二审',
-      }
-  return {
-    id: Number(row.id),
-    stage: row.stage || '',
-    action: row.action || '',
-    actionLabel: actionLabels[row.action] || row.action || '',
-    comment: row.comment_text || '',
-    operatorName: row.operator_name || '',
-    createTime: formatDateTime(row.create_time),
-  }
-}
-
 export function canViewAllQuotations(session: AuthSession, businessType: QuotationBusinessType = 'FOREIGN'): boolean {
   const permissions = quotationPermissions(businessType)
   const businessWildcard = businessType === 'DOMESTIC' ? 'tk_custom:domesticQuotation:*' : 'tk_custom:quotation:*'
@@ -490,17 +435,12 @@ async function fetchQuotation(pool: Pool | PoolConnection, id: number, forUpdate
 
 async function fetchRevisions(pool: Pool, id: number, businessType: QuotationBusinessType = 'FOREIGN') {
   const [rows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
-    SELECT id, stage, action, comment_text, operator_name, create_time
+    SELECT id, stage, action, comment_text, snapshot_json, operator_id, operator_name, create_time
     FROM tk_quotation_revision
     WHERE quotation_id = ?
     ORDER BY create_time ASC, id ASC
   `), [id])
-  // 每一轮从业务员「提交初审」开始：退回后重新提交会开启新的一轮，历史轮次与意见全部保留
-  let round = 0
-  return rows.map((row) => {
-    if (String(row.action) === 'SUBMIT_INITIAL' || String(row.action) === 'UPLOAD') round += 1
-    return { ...mapRevisionRow(row, businessType), round: Math.max(round, 1) }
-  })
+  return buildQuotationRevisionDiffs(rows as any[], businessType)
 }
 
 async function snapshot(pool: PoolConnection, quotationId: number, businessType: QuotationBusinessType = 'FOREIGN') {
@@ -774,6 +714,7 @@ export async function getQuotation(event: H3Event, businessType: QuotationBusine
     const endUserConflictSalespersons = extractConflictSalespersons(rawConflicts)
     const endUserConflictItems = toMaskedEndUserConflictItems(rawConflicts)
     const endUserConflicts = canViewAll ? rawConflicts : []
+    const revisionHistory = await fetchRevisions(pool, id, businessType)
     return apiSuccess({
       ...header,
       endUser: headerEndUser,
@@ -788,7 +729,10 @@ export async function getQuotation(event: H3Event, businessType: QuotationBusine
       endUserConflicts,
       ...reviewerCapabilities(session, quotation.header, businessType),
       lines: quotation.lines.map((line) => ({ ...mapLineRow(line), endUser: headerEndUser || line.end_user || '' })),
-      revisions: await fetchRevisions(pool, id, businessType),
+      revisions: revisionHistory.revisions,
+      priceTrails: revisionHistory.priceTrails,
+      stagePriceChanged: revisionHistory.stagePriceChanged,
+      stageDataChanged: revisionHistory.stageDataChanged,
     })
   }, '获取报价单详情失败')
 }
@@ -1556,7 +1500,7 @@ async function approvedQuotation(event: H3Event, id: number, permission: string,
   if (!hasPermission(authenticated.session, permission)) return { error: apiError('没有权限访问报价单', 403) }
   const quotation = await fetchQuotation(getMysqlPool(), id, false, businessType)
   if (!quotation) return { error: apiError('报价单不存在', 404) }
-  if (String(quotation.header.status) !== 'APPROVED') return { error: apiError('报价单尚未通过王总终审', 409) }
+  if (String(quotation.header.status) !== 'APPROVED') return { error: apiError('报价单尚未通过终审', 409) }
   const isOwner = Number(quotation.header.salesperson_id) === authenticated.session.userId
   const canAll = hasPermission(authenticated.session, quotationPermissions(businessType).finalReview)
   if (!isOwner && !canAll) return { error: apiError('只能下载自己创建的报价单', 403) }
