@@ -5,6 +5,7 @@ export const getSampleProgressOptions = (...args) => tkApi.getSampleProgressOpti
 export const getSampleProgressMyScope = (...args) => tkApi.getSampleProgressMyScope(...args)
 export const getSampleProgress = (...args) => tkApi.getSampleProgress(...args)
 export const addSampleProgress = (...args) => tkApi.addSampleProgress(...args)
+export const batchAddSampleProgress = (...args) => tkApi.batchAddSampleProgress(...args)
 export const updateSampleProgress = (...args) => tkApi.updateSampleProgress(...args)
 export const deleteSampleProgress = (...args) => tkApi.deleteSampleProgress(...args)
 export const importSampleProgress = (...args) => tkApi.importSampleProgress(...args)

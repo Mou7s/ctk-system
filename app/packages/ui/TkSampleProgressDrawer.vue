@@ -262,10 +262,10 @@
                     <div class="flex items-center gap-1.5 text-xs font-semibold text-highlighted">
                       <UIcon name="i-lucide-file-lock-2" class="size-3.5 text-amber-600 dark:text-amber-400" />
                       <span>规格书原件</span>
-                      <UBadge color="warning" variant="soft" size="2xs">机密</UBadge>
+                      <UBadge color="warning" variant="soft" size="2xs">支持加密直传</UBadge>
                     </div>
                     <p class="mt-0.5 text-[11px] text-muted truncate">
-                      {{ form.datasheetName || '暂未上传' }}
+                      {{ form.datasheetName || '暂未上传（可直接上传公司绿盾加密文件，无需提前解密）' }}
                     </p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
@@ -306,10 +306,10 @@
                     <div class="flex items-center gap-1.5 text-xs font-semibold text-highlighted">
                       <UIcon name="i-lucide-file-check-2" class="size-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span>脱敏规格书</span>
-                      <UBadge color="success" variant="soft" size="2xs">可共享</UBadge>
+                      <UBadge color="success" variant="soft" size="2xs">去客户标识</UBadge>
                     </div>
                     <p class="mt-0.5 text-[11px] text-muted truncate">
-                      {{ form.datasheetSanitizedName || '暂未上传' }}
+                      {{ form.datasheetSanitizedName || '暂未上传（仅需去掉客户名称/Logo，非绿盾解密）' }}
                     </p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">

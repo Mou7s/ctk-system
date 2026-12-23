@@ -9,7 +9,11 @@ import {
   resolveSampleProgressScope,
   resolveTransitionTarget,
 } from '../../server/utils/sample-progress-policy.ts'
-import { buildSampleNotifyMessage, collectNotifyTokens } from '../../server/utils/sample-progress-notify.ts'
+import {
+  buildSampleBatchNotifyMessage,
+  buildSampleNotifyMessage,
+  collectNotifyTokens,
+} from '../../server/utils/sample-progress-notify.ts'
 import { visibleExportColumns } from '../../server/utils/sample-progress-export.ts'
 
 const makeSession = (permissions, extra = {}) => ({
@@ -247,6 +251,38 @@ describe('sample-progress-policy', () => {
       expect(qcMsg).not.toContain('CUST-999')
       expect(salesMsg).toContain('TopSecretCustomer')
       expect(salesMsg).toContain('CUST-999')
+    })
+
+    it('builds batch summary notify messages with customer redaction for purchase and truncation beyond 10 items', () => {
+      const items = Array.from({ length: 12 }, (_, idx) => ({
+        sampleId: idx + 1,
+        sampleNo: `SMP-20261223-${String(idx + 1).padStart(4, '0')}`,
+        partNo: `CTK-${idx + 1}`,
+        packageName: 'SOT-23',
+        quantity: '100',
+        unit: 'PCS',
+        sampleRequiredDate: '2026-12-30',
+      }))
+      const target = {
+        title: '外协样品批量待采购处理',
+        sampleSource: 'outsource',
+        customerName: 'SecretBatchClient',
+        customerCode: 'C-888',
+        toStage: 'pending_purchase',
+        operatorName: '业务员A',
+        items,
+      }
+      const purchaseBatchMsg = buildSampleBatchNotifyMessage('purchase', target)
+      const merchBatchMsg = buildSampleBatchNotifyMessage('merch', target)
+
+      expect(purchaseBatchMsg).toContain('共 12 条样单')
+      expect(purchaseBatchMsg).toContain('其余 2 条请登录后查看')
+      expect(purchaseBatchMsg).not.toContain('SecretBatchClient')
+      expect(purchaseBatchMsg).not.toContain('C-888')
+
+      expect(merchBatchMsg).toContain('SecretBatchClient')
+      expect(merchBatchMsg).toContain('C-888')
+      expect(merchBatchMsg).toContain('SMP-20261223-0001｜CTK-1')
     })
 
     it('targets the sample salesperson dynamically for sales notifications with optional CC and createdByName fallback', () => {

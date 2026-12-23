@@ -74,6 +74,16 @@ export function getShanghaiYesterdayAndToday(nowMs = Date.now()): { startDate: s
   }
 }
 
+export function getShanghaiRecentArchiveRange(days = 5, nowMs = Date.now()): { startDate: string; endDate: string } {
+  const safeDays = Math.max(1, Math.floor(days))
+  const todaySec = Math.floor(nowMs / 1000)
+  const startSec = todaySec - (safeDays - 1) * 86400
+  return {
+    startDate: unixToUtc8Ymd(startSec),
+    endDate: unixToUtc8Ymd(todaySec),
+  }
+}
+
 function splitDateChunks(startDate: string, endDate: string, maxDays = 30): Array<{ start: string; end: string }> {
   const chunks: Array<{ start: string; end: string }> = []
   let cur = parseYmdToUtc8Start(startDate)
@@ -114,6 +124,24 @@ async function getWecomAppToken(pool: Pool, fetchImpl: FetchLike): Promise<strin
     throw new Error(`企业微信获取令牌失败（errcode=${body?.errcode}，errmsg=${body?.errmsg}）`)
   }
   return String(body.access_token)
+}
+
+async function getWecom(
+  token: string,
+  path: string,
+  query: Record<string, string>,
+  fetchImpl: FetchLike,
+): Promise<any> {
+  const q = new URLSearchParams({ access_token: token, ...query })
+  const body = await fetchJson(
+    `https://qyapi.weixin.qq.com/cgi-bin/${path}?${q.toString()}`,
+    { method: 'GET' },
+    fetchImpl,
+  )
+  if (Number(body?.errcode || 0) !== 0) {
+    throw new Error(`企业微信 ${path} 失败（errcode=${body?.errcode}，errmsg=${body?.errmsg}）`)
+  }
+  return body
 }
 
 async function postWecom(
@@ -228,16 +256,8 @@ export async function syncWecomAttendanceArchive(
   const token = await getWecomAppToken(pool, fetchImpl)
 
   const [usersRes, deptsRes, rulesRes] = await Promise.all([
-    fetchJson(
-      `https://qyapi.weixin.qq.com/cgi-bin/user/list?access_token=${encodeURIComponent(token)}&department_id=1&fetch_child=1`,
-      { method: 'GET' },
-      fetchImpl,
-    ),
-    fetchJson(
-      `https://qyapi.weixin.qq.com/cgi-bin/department/list?access_token=${encodeURIComponent(token)}`,
-      { method: 'GET' },
-      fetchImpl,
-    ),
+    getWecom(token, 'user/list', { department_id: '1', fetch_child: '1' }, fetchImpl),
+    getWecom(token, 'department/list', {}, fetchImpl),
     postWecom(token, 'checkin/getcorpcheckinoption', {}, fetchImpl),
   ])
 
@@ -356,12 +376,17 @@ export async function syncWecomAttendanceArchive(
         )
         for (const r of res?.checkindata || []) {
           const uid = String(r?.userid || '').trim()
-          const checkinTime = Math.floor(Number(r?.checkin_time || 0))
+          const rawCheckinTime = Math.floor(Number(r?.checkin_time || 0))
+          const schCheckinTime = Math.max(0, Math.floor(Number(r?.sch_checkin_time || 0)))
+          const isFallbackMissing = rawCheckinTime <= 0
+          const checkinTime = rawCheckinTime > 0 ? rawCheckinTime : schCheckinTime
           if (!uid || checkinTime <= 0) continue
+          const key = `${uid}|${checkinTime}`
+          // 若同时间戳已存在真实打卡记录，不被 checkin_time=0 回退的未打卡记录覆盖
+          if (isFallbackMissing && punchMap.has(key)) continue
           const meta = targetMeta.get(uid)
           const workDate = unixToUtc8Ymd(checkinTime)
-          const schCheckinTime = Math.max(0, Math.floor(Number(r?.sch_checkin_time || 0)))
-          punchMap.set(`${uid}|${checkinTime}`, {
+          punchMap.set(key, {
             userid: uid,
             checkinTime,
             workDate,

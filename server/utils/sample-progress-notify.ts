@@ -29,6 +29,29 @@ export interface SampleNotifyTarget {
   title: string
 }
 
+export interface SampleBatchNotifyItem {
+  sampleId: number
+  sampleNo?: string | null
+  partNo?: string | null
+  packageName?: string | null
+  quantity?: string | null
+  unit?: string | null
+  sampleRequiredDate?: string | null
+}
+
+export interface SampleBatchNotifyTarget {
+  title: string
+  sampleSource?: SampleSource | string | null
+  customerName?: string | null
+  customerCode?: string | null
+  salesperson?: string | null
+  createdByName?: string | null
+  toStage?: string | null
+  operatorName?: string | null
+  remark?: string | null
+  items: SampleBatchNotifyItem[]
+}
+
 export interface SampleNotifyResult {
   status: 'sent' | 'failed' | 'skipped'
   role: SampleNotifyRole
@@ -268,6 +291,118 @@ export async function sendSampleNotify(
     } catch (error) {
       const message = errorMessage(error, '企业微信提醒发送失败')
       console.error(`[SampleProgressNotify:${role}]`, message)
+      results.push({ status: 'failed', role, recipients: [], message })
+    }
+  }
+  return results
+}
+
+/**
+ * 构建批量提交样品进度的汇总企微提醒文案。
+ * 安全硬约束：面向 purchase 与 qc 的消息严禁包含 customerName 或 customerCode。
+ */
+export function buildSampleBatchNotifyMessage(role: SampleNotifyRole, target: SampleBatchNotifyTarget): string {
+  const redactCustomer = role === 'purchase' || role === 'qc'
+  const items = Array.isArray(target.items) ? target.items : []
+  const lines = [
+    `【${target.title}】`,
+    `批量数量：共 ${items.length} 条样单`,
+  ]
+  const sourceText = sampleSourceLabel(target.sampleSource)
+  if (sourceText) lines.push(`来源：${sourceText}`)
+  if (!redactCustomer) {
+    if (target.customerCode) lines.push(`客户编号：${target.customerCode}`)
+    if (target.customerName) lines.push(`客户名称：${target.customerName}`)
+  }
+  if (target.toStage) lines.push(`当前阶段：${workflowStageLabel(target.toStage)}`)
+
+  const previewLimit = 10
+  const previewItems = items.slice(0, previewLimit)
+  if (previewItems.length) {
+    lines.push('样品明细：')
+    previewItems.forEach((item, idx) => {
+      const no = item.sampleNo || `#${item.sampleId}`
+      const part = item.partNo || '-'
+      const pkg = item.packageName ? ` / ${item.packageName}` : ''
+      const qty = item.quantity ? ` × ${item.quantity}${item.unit ? ` ${item.unit}` : ''}` : ''
+      const reqDate = item.sampleRequiredDate ? `（交期 ${item.sampleRequiredDate}）` : ''
+      lines.push(`${idx + 1}. ${no}｜${part}${pkg}${qty}${reqDate}`)
+    })
+    if (items.length > previewLimit) {
+      lines.push(`… 其余 ${items.length - previewLimit} 条请登录后查看`)
+    }
+  }
+
+  if (target.operatorName) lines.push(`操作人：${target.operatorName}`)
+  if (target.remark) lines.push(`备注：${String(target.remark).trim()}`)
+  lines.push(`时间：${nowText()}`)
+  lines.push('请登录 ctk-system → 客户样品进度 处理。')
+  return lines.join('\n')
+}
+
+/**
+ * 批量提交汇总发送企微提醒，避免同批多条样单刷屏。任何错误均捕获不抛错。
+ */
+export async function sendSampleBatchNotify(
+  roles: SampleNotifyRole[],
+  target: SampleBatchNotifyTarget,
+): Promise<SampleNotifyResult[]> {
+  const uniqueRoles = [...new Set(roles)]
+  if (!uniqueRoles.length || !target.items?.length) return []
+
+  let config: Map<string, string>
+  try {
+    config = await readConfigValues()
+  } catch (error) {
+    const message = errorMessage(error, '读取样品通知配置失败')
+    console.error('[SampleProgressBatchNotify] config load failed:', message)
+    return uniqueRoles.map((role) => ({ status: 'failed', role, recipients: [], message }))
+  }
+
+  const corpId = config.get('wx.work.corpId') || ''
+  const corpSecret = config.get('wx.work.corpSecret') || ''
+  const agentId = Number(config.get('wx.work.agentId') || 0)
+
+  const results: SampleNotifyResult[] = []
+  for (const role of uniqueRoles) {
+    try {
+      const rawRecipients = config.get(ROLE_CONFIG_KEYS[role]) || ''
+      const tokens = collectNotifyTokens(role, target, rawRecipients)
+      const recipients = await resolveUserIds(tokens)
+      if (!corpId || !corpSecret || !agentId) {
+        results.push({ status: 'skipped', role, recipients, message: '企业微信应用配置不完整（sys_config wx.work.*）' })
+        continue
+      }
+      if (!recipients.length) {
+        results.push({
+          status: 'skipped',
+          role,
+          recipients,
+          message: role === 'sales'
+            ? '单据业务员为空或未匹配到在职wxuser，且未配置抄送人'
+            : `未配置${ROLE_LABELS[role]}提醒接收人或未匹配有效wxuser`,
+        })
+        continue
+      }
+
+      const content = buildSampleBatchNotifyMessage(role, target)
+      const failed: string[] = []
+      for (const userId of recipients) {
+        try {
+          await sendMarkdown(corpId, corpSecret, agentId, userId, content)
+        } catch (error) {
+          failed.push(errorMessage(error, '发送失败'))
+        }
+      }
+      if (failed.length) {
+        console.error(`[SampleProgressBatchNotify:${role}]`, failed.join('；'))
+        results.push({ status: 'failed', role, recipients, message: failed.join('；') })
+      } else {
+        results.push({ status: 'sent', role, recipients })
+      }
+    } catch (error) {
+      const message = errorMessage(error, '企业微信提醒发送失败')
+      console.error(`[SampleProgressBatchNotify:${role}]`, message)
       results.push({ status: 'failed', role, recipients: [], message })
     }
   }

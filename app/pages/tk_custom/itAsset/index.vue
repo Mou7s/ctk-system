@@ -248,63 +248,65 @@
             </template>
 
             <template #usbControlStatus-cell="{ row }">
-              <UTooltip :text="getItAssetUsbStatusMeta(row.original.usbControlStatus).description">
-                <UBadge :color="getItAssetUsbStatusMeta(row.original.usbControlStatus).color" variant="soft" size="xs">
-                  {{ getItAssetUsbStatusMeta(row.original.usbControlStatus).label }}
-                </UBadge>
-              </UTooltip>
+              <UBadge
+                :color="getItAssetUsbStatusMeta(row.original.usbControlStatus).color"
+                variant="soft"
+                size="xs"
+                :title="getItAssetUsbStatusMeta(row.original.usbControlStatus).description"
+              >
+                {{ getItAssetUsbStatusMeta(row.original.usbControlStatus).label }}
+              </UBadge>
             </template>
 
             <template #printControlStatus-cell="{ row }">
-              <UTooltip :text="getItAssetPrintStatusMeta(row.original.printControlStatus).description">
-                <UBadge :color="getItAssetPrintStatusMeta(row.original.printControlStatus).color" variant="soft" size="xs">
-                  {{ getItAssetPrintStatusMeta(row.original.printControlStatus).label }}
-                </UBadge>
-              </UTooltip>
+              <UBadge
+                :color="getItAssetPrintStatusMeta(row.original.printControlStatus).color"
+                variant="soft"
+                size="xs"
+                :title="getItAssetPrintStatusMeta(row.original.printControlStatus).description"
+              >
+                {{ getItAssetPrintStatusMeta(row.original.printControlStatus).label }}
+              </UBadge>
             </template>
 
             <template #actions-cell="{ row }">
               <div class="inline-flex items-center justify-end gap-1" @click.stop>
-                <UTooltip text="预览并打印 70×50mm 标签">
-                  <UButton
-                    v-if="canPrint"
-                    size="xs"
-                    color="primary"
-                    variant="soft"
-                    icon="i-lucide-printer"
-                    @click="handlePrintSingle(row.original)"
-                  />
-                </UTooltip>
-                <UTooltip text="编辑">
-                  <UButton
-                    v-if="can('tk_custom:itAsset:edit')"
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    icon="i-lucide-square-pen"
-                    @click="openEditModal(row.original)"
-                  />
-                </UTooltip>
-                <UTooltip text="复制新增（沿用型号与配置）">
-                  <UButton
-                    v-if="can('tk_custom:itAsset:add')"
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    icon="i-lucide-copy-plus"
-                    @click="openDuplicateModal(row.original)"
-                  />
-                </UTooltip>
-                <UTooltip text="删除">
-                  <UButton
-                    v-if="can('tk_custom:itAsset:remove')"
-                    size="xs"
-                    color="error"
-                    variant="ghost"
-                    icon="i-lucide-trash-2"
-                    @click="handleDeleteSingle(row.original)"
-                  />
-                </UTooltip>
+                <UButton
+                  v-if="canPrint"
+                  size="xs"
+                  color="primary"
+                  variant="soft"
+                  icon="i-lucide-printer"
+                  title="预览并打印 70×50mm 标签"
+                  @click="handlePrintSingle(row.original)"
+                />
+                <UButton
+                  v-if="can('tk_custom:itAsset:edit')"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-square-pen"
+                  title="编辑"
+                  @click="openEditModal(row.original)"
+                />
+                <UButton
+                  v-if="can('tk_custom:itAsset:add')"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-copy-plus"
+                  title="复制新增（沿用型号与配置）"
+                  @click="openDuplicateModal(row.original)"
+                />
+                <UButton
+                  v-if="can('tk_custom:itAsset:remove')"
+                  size="xs"
+                  color="error"
+                  variant="ghost"
+                  icon="i-lucide-trash-2"
+                  title="删除"
+                  @click="handleDeleteSingle(row.original)"
+                />
               </div>
             </template>
           </TkUTable>
@@ -402,6 +404,7 @@
                           :class="[
                             row.multiline ? 'line-clamp-2 break-words' : 'truncate',
                             row.mono ? 'font-mono' : '',
+                            row.small ? 'text-[8.5px] -tracking-[0.015em]' : '',
                           ]"
                         >
                           {{ row.value }}
@@ -924,6 +927,19 @@
                         {{ getItAssetPrintStatusMeta(item.newPrintControlStatus || item.printControlStatus).label }}
                       </UBadge>
                     </div>
+                    <div
+                      v-if="item.hardwareChanges && item.hardwareChanges.length"
+                      class="flex flex-wrap items-center gap-x-2 gap-y-0.5 w-full"
+                    >
+                      <span class="text-[11px] text-gray-400">硬件:</span>
+                      <span
+                        v-for="ch in item.hardwareChanges"
+                        :key="ch.key"
+                        class="text-[11px] text-amber-700 dark:text-amber-400"
+                      >
+                        {{ ch.label }} {{ ch.oldValue || '空' }} → {{ ch.newValue }}
+                      </span>
+                    </div>
                   </div>
                 </label>
               </div>
@@ -1043,7 +1059,6 @@
 
 <script setup>
 import { computed, h, onMounted, ref, resolveComponent, watch } from 'vue'
-import { BrowserQRCodeSvgWriter } from '@zxing/browser'
 import { saveAs } from 'file-saver'
 import { useTkListQuery } from '@ctk-system/composables'
 import { TkDateRangePicker, TkUTable } from '@ctk-system/ui'
@@ -1147,7 +1162,16 @@ const {
   resetQuery,
 } = useTkListQuery({
   queryParams,
-  fetchList: () => listItAssets({ ...buildFilterPayload(), all: true }),
+  fetchList: async () => {
+    const [listRes, summaryData, optionsData] = await Promise.all([
+      listItAssets({ ...buildFilterPayload(), all: true }),
+      fetchSummaryData(),
+      fetchOptionsData(),
+    ])
+    applySummaryData(summaryData)
+    applyOptionsData(optionsData)
+    return listRes
+  },
   beforeReset: () => {
     purchaseDateRange.value = []
     queryParams.value.keyword = ''
@@ -1281,10 +1305,20 @@ watch(
   { deep: true },
 )
 
-function createQrSvg(payload, size = 180) {
-  if (!import.meta.client || typeof document === 'undefined' || !payload) return ''
+let qrWriterCtorPromise = null
+function loadQrWriterCtor() {
+  if (!qrWriterCtorPromise) {
+    qrWriterCtorPromise = import('@zxing/browser')
+      .then((mod) => mod.BrowserQRCodeSvgWriter)
+      .catch(() => null)
+  }
+  return qrWriterCtorPromise
+}
+
+function writeQrSvg(writerCtor, payload, size = 180) {
+  if (!writerCtor || !import.meta.client || typeof document === 'undefined' || !payload) return ''
   try {
-    const writer = new BrowserQRCodeSvgWriter()
+    const writer = new writerCtor()
     // EncodeHintType.MARGIN === 6：把默认 4 模块静区缩窄为 1 模块，让 19.5mm 区域内的二维码更易识别
     const el = writer.write(payload, size, size, new Map([[6, 1]]))
     el.setAttribute('viewBox', `0 0 ${size} ${size}`)
@@ -1296,11 +1330,29 @@ function createQrSvg(payload, size = 180) {
   }
 }
 
-const previewQrSvg = computed(() => {
-  if (!isClientReady.value || !previewTarget.value) return ''
+async function createQrSvg(payload, size = 180) {
+  if (!import.meta.client || typeof document === 'undefined' || !payload) return ''
+  const writerCtor = await loadQrWriterCtor()
+  return writeQrSvg(writerCtor, payload, size)
+}
+
+const previewQrSvg = ref('')
+let previewQrSeq = 0
+async function renderPreviewQr() {
+  const seq = ++previewQrSeq
+  if (!isClientReady.value || !previewTarget.value) {
+    previewQrSvg.value = ''
+    return
+  }
   const payload = buildItAssetQrPayload(previewTarget.value, labelPrefs.value.qrMode)
-  return createQrSvg(payload, 180)
-})
+  const svg = await createQrSvg(payload, 180)
+  if (seq === previewQrSeq) previewQrSvg.value = svg
+}
+watch(
+  [isClientReady, () => previewTarget.value?.id, () => labelPrefs.value.qrMode, () => previewTarget.value?.assetNo],
+  () => { renderPreviewQr() },
+  { immediate: true },
+)
 
 function syncPreviewAfterLoad() {
   if (!assetList.value.length) {
@@ -1346,38 +1398,51 @@ function handleRowOpen(rowOriginal) {
   if (can('tk_custom:itAsset:edit')) openEditModal(rowOriginal)
 }
 
-async function fetchSummary() {
+async function fetchSummaryData() {
   try {
     const res = await getItAssetSummary()
-    if (res?.code === 200 && res.data) {
-      summary.value = { ...summary.value, ...res.data }
-    }
-  } catch {}
+    return res?.code === 200 && res.data ? res.data : null
+  } catch {
+    return null
+  }
+}
+
+function applySummaryData(data) {
+  if (data) summary.value = { ...summary.value, ...data }
+}
+
+async function fetchOptionsData() {
+  try {
+    const res = await getItAssetOptions()
+    return res?.code === 200 && res.data ? res.data : null
+  } catch {
+    return null
+  }
+}
+
+function applyOptionsData(data) {
+  if (!data) return
+  deptOptions.value = Array.isArray(data.deptOptions) ? data.deptOptions : []
+  assetDeptOptions.value = Array.isArray(data.assetDeptOptions)
+    ? data.assetDeptOptions
+    : deptOptions.value
+  employeeOptions.value = Array.isArray(data.employeeOptions) ? data.employeeOptions : []
+  if (data.nextAssetNo) nextAssetNo.value = String(data.nextAssetNo)
+  if (
+    queryParams.value.useDept !== 'all'
+    && assetDeptOptions.value.length > 0
+    && !assetDeptOptions.value.includes(queryParams.value.useDept)
+  ) {
+    queryParams.value.useDept = 'all'
+  }
 }
 
 async function fetchOptions() {
-  try {
-    const res = await getItAssetOptions()
-    if (res?.code === 200 && res.data) {
-      deptOptions.value = Array.isArray(res.data.deptOptions) ? res.data.deptOptions : []
-      assetDeptOptions.value = Array.isArray(res.data.assetDeptOptions)
-        ? res.data.assetDeptOptions
-        : deptOptions.value
-      employeeOptions.value = Array.isArray(res.data.employeeOptions) ? res.data.employeeOptions : []
-      if (res.data.nextAssetNo) nextAssetNo.value = String(res.data.nextAssetNo)
-      if (
-        queryParams.value.useDept !== 'all'
-        && assetDeptOptions.value.length > 0
-        && !assetDeptOptions.value.includes(queryParams.value.useDept)
-      ) {
-        queryParams.value.useDept = 'all'
-      }
-    }
-  } catch {}
+  applyOptionsData(await fetchOptionsData())
 }
 
 async function refreshAll() {
-  await Promise.all([getList(), fetchSummary(), fetchOptions()])
+  await getList()
 }
 
 // ---------- 打印 ----------
@@ -1394,10 +1459,10 @@ async function printAssets(items) {
   }
   popup.opener = null
 
-  const qrSvgs = items.map((asset) => {
+  const qrSvgs = await Promise.all(items.map((asset) => {
     const payload = buildItAssetQrPayload(asset, labelPrefs.value.qrMode)
     return createQrSvg(payload, 180)
-  })
+  }))
   const html = buildItAssetPrintHtml(items, {
     companyTitle: labelPrefs.value.companyTitle,
     badgeText: labelPrefs.value.badgeText,

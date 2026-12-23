@@ -44,8 +44,10 @@ export type EmployeeAttendanceSummary = {
   groupid: number
   groupName: string
   financeGroup: string
+  rawFinanceGroup: string
   isExempt: boolean
   profileRemark: string
+  rawProfileRemark: string
   calcMode: '车间工时' | '企微规则'
   shouldAttendDays: number
   regularDays: number
@@ -264,6 +266,15 @@ async function getWecomAppToken(pool: Pool): Promise<string> {
   return String(body.access_token)
 }
 
+async function getWecom(token: string, path: string, query: Record<string, string> = {}): Promise<any> {
+  const q = new URLSearchParams({ access_token: token, ...query })
+  const body = await fetchJson(`https://qyapi.weixin.qq.com/cgi-bin/${path}?${q.toString()}`, { method: 'GET' })
+  if (Number(body?.errcode || 0) !== 0) {
+    throw new Error(`企业微信 ${path} 失败（errcode=${body?.errcode}，errmsg=${body?.errmsg}）`)
+  }
+  return body
+}
+
 async function postWecom(token: string, path: string, payload: Record<string, unknown>): Promise<any> {
   const body = await fetchJson(
     `https://qyapi.weixin.qq.com/cgi-bin/${path}?access_token=${encodeURIComponent(token)}`,
@@ -331,15 +342,29 @@ export async function upsertWecomAttendanceProfile(
 ): Promise<void> {
   const userid = String(input.userid || '').trim()
   if (!userid) throw new Error('userid 不能为空')
-  const employeeCode = String(input.employeeCode || '').trim().slice(0, 32)
-  const employeeName = String(input.employeeName || '').trim().slice(0, 64)
-  const financeGroup = String(input.financeGroup || '').trim()
+  const hasEmployeeCode = input.employeeCode !== undefined
+  const hasEmployeeName = input.employeeName !== undefined
+  const hasFinanceGroup = input.financeGroup !== undefined
+  const hasIsExempt = input.isExempt !== undefined
+  const hasRemark = input.remark !== undefined
+
+  const employeeCode = hasEmployeeCode ? String(input.employeeCode || '').trim().slice(0, 32) : ''
+  const employeeName = hasEmployeeName ? String(input.employeeName || '').trim().slice(0, 64) : ''
+  const financeGroup = hasFinanceGroup ? String(input.financeGroup || '').trim() : ''
   if (financeGroup && !(FINANCE_GROUP_OPTIONS as readonly string[]).includes(financeGroup)) {
     throw new Error(`不支持的财务分组：${financeGroup}`)
   }
   const isExempt = input.isExempt ? 1 : 0
-  const remark = input.remark === undefined || input.remark === null ? null : String(input.remark).trim().slice(0, 255)
+  const remark = !hasRemark || input.remark === null ? null : String(input.remark).trim().slice(0, 255)
   const updatedBy = input.updatedBy ? String(input.updatedBy).trim().slice(0, 64) : null
+
+  const updateClauses: string[] = []
+  if (hasEmployeeCode) updateClauses.push('employee_code = VALUES(employee_code)')
+  if (hasEmployeeName) updateClauses.push("employee_name = COALESCE(NULLIF(VALUES(employee_name), ''), employee_name)")
+  if (hasFinanceGroup) updateClauses.push('finance_group = VALUES(finance_group)')
+  if (hasIsExempt) updateClauses.push('is_exempt = VALUES(is_exempt)')
+  if (hasRemark) updateClauses.push('remark = VALUES(remark)')
+  updateClauses.push('updated_by = VALUES(updated_by)')
 
   try {
     await pool.query(
@@ -348,28 +373,20 @@ export async function upsertWecomAttendanceProfile(
           (userid, employee_code, employee_name, finance_group, is_exempt, remark, updated_by)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE
-          employee_code = VALUES(employee_code),
-          employee_name = COALESCE(NULLIF(VALUES(employee_name), ''), employee_name),
-          finance_group = VALUES(finance_group),
-          is_exempt = VALUES(is_exempt),
-          remark = VALUES(remark),
-          updated_by = VALUES(updated_by)
+          ${updateClauses.join(',\n          ')}
       `),
       [userid, employeeCode, employeeName, financeGroup, isExempt, remark, updatedBy],
     )
   } catch (error: any) {
     if (error?.code === 'ER_BAD_FIELD_ERROR' && !input.isExempt) {
+      const legacyUpdateClauses = updateClauses.filter((c) => !c.startsWith('is_exempt'))
       await pool.query(
         mysqlQueryOptions(`
           INSERT INTO tk_wecom_attendance_profile
             (userid, employee_code, employee_name, finance_group, remark, updated_by)
           VALUES (?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
-            employee_code = VALUES(employee_code),
-            employee_name = COALESCE(NULLIF(VALUES(employee_name), ''), employee_name),
-            finance_group = VALUES(finance_group),
-            remark = VALUES(remark),
-            updated_by = VALUES(updated_by)
+            ${legacyUpdateClauses.join(',\n            ')}
         `),
         [userid, employeeCode, employeeName, financeGroup, remark, updatedBy],
       )
@@ -406,6 +423,15 @@ function unixToUtc8Parts(unixSec: number): {
   const second = d.getUTCSeconds()
   const hms = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`
   return { date: `${y}-${mo}-${day}`, hour, minute, second, hms, ms: unixSec * 1000 }
+}
+
+export function getDefaultAttendanceRange(nowMs = Date.now()): { startDate: string; endDate: string } {
+  const todaySec = Math.floor(nowMs / 1000)
+  const todayParts = unixToUtc8Parts(todaySec)
+  const [y, m, d] = todayParts.date.split('-')
+  const startDate = `${y}-${m}-01`
+  const endDate = d === '01' ? todayParts.date : unixToUtc8Parts(todaySec - 86400).date
+  return { startDate, endDate }
 }
 
 function splitDateChunks(startDate: string, endDate: string, maxDays = 30): Array<{ start: string; end: string }> {
@@ -449,8 +475,47 @@ export function clusterWorkshopShifts(timestamps: number[], startDate: string): 
     const ts = timestamps[i]!
     const parts = unixToUtc8Parts(ts)
     if (!cur.length) {
-      // 过滤查询首日凌晨 00:00~10:00 属于前一天夜班的下班卡
-      if (parts.date === startDate && parts.hour < 10) continue
+      // 过滤查询首日凌晨 00:00~09:59 确属前一天夜班的下班卡（不误伤首日正常白班上班卡）：
+      // 1) 00:00~05:29 必为前夜跨夜下班卡；
+      // 2) 05:30~09:59 仅当后续紧跟当晚夜班首卡（>=18:00，间隔>=9.5h）且具备夜宵卡或非白班节奏时才判定为前夜下班卡
+      if (parts.date === startDate && parts.hour < 10) {
+        const hm = parts.hour * 60 + parts.minute
+        if (hm < 5 * 60 + 30) continue
+        const nextTs = timestamps[i + 1]
+        if (nextTs !== undefined) {
+          const nextParts = unixToUtc8Parts(nextTs)
+          const nextGapH = (nextTs - ts) / 3600
+          if (nextParts.date === startDate && nextParts.hour >= 18 && nextGapH >= 9.5) {
+            const next2Ts = timestamps[i + 2]
+            if (next2Ts !== undefined) {
+              const next2Parts = unixToUtc8Parts(next2Ts)
+              const next2GapH = (next2Ts - nextTs) / 3600
+              const next3Ts = timestamps[i + 3]
+              const hasSupperPattern =
+                (next2Parts.hour >= 22 || next2Parts.hour < 2)
+                && next2GapH <= 6.5
+                && (
+                  next3Ts === undefined
+                  || (unixToUtc8Parts(next3Ts).hour < 10 && (next3Ts - nextTs) / 3600 <= 14.5)
+                )
+              const next3Parts = next3Ts !== undefined ? unixToUtc8Parts(next3Ts) : null
+              const isFollowedByNextDayShift = Boolean(
+                next3Parts
+                && next3Parts.date === next2Parts.date
+                && next3Parts.hour >= 11
+                && next3Parts.hour <= 21
+                && (next3Ts! - next2Ts) / 3600 >= 4,
+              )
+              const isNightPairWithoutDayShift =
+                (nextParts.hour > 18 || (nextParts.hour === 18 && nextParts.minute >= 30))
+                && next2Parts.hour < 10
+                && next2GapH <= 14.5
+                && !isFollowedByNextDayShift
+              if (hasSupperPattern || isNightPairWithoutDayShift) continue
+            }
+          }
+        }
+      }
       cur = [ts]
       continue
     }
@@ -809,7 +874,7 @@ export function analyzeWorkshopShift(
 ): WorkshopShiftAnalysis {
   const financeGroup = String(options.financeGroup || defaultFinanceGroupForWecomGroup(groupid)).trim()
   const isHourlyOrPiece = financeGroup === '时薪' || financeGroup === '计件'
-  const isMonthly11h = financeGroup === '月薪11小时' || (groupid === 32 && !isHourlyOrPiece)
+  const isMonthly11h = financeGroup === '月薪11小时'
   const policy: CalendarWorkPolicy = isHourlyOrPiece ? 'five_day' : 'six_day'
 
   const t0 = pts[0]!
@@ -1042,7 +1107,7 @@ export function formatSpItemDuration(item: any, dayDivisor = 8): {
     const isAnnualLeave = !unpaid && name.includes('年假')
     if (timeType === 0 && duration > 0) {
       const days = round2(duration / 86400)
-      return { text: `${name}${days}天`, hours: round2(days * 8), tripOutHours: 0, isBuka: false, isLeave: true, isUnpaid: unpaid, isAnnualLeave, isTripOrOut: false, isOut: false }
+      return { text: `${name}${days}天`, hours: round2(days * dayDivisor), tripOutHours: 0, isBuka: false, isLeave: true, isUnpaid: unpaid, isAnnualLeave, isTripOrOut: false, isOut: false }
     }
     const hrs = round2(duration / 3600)
     return { text: hrs > 0 ? `${name}${hrs}h` : `${name}${count}次`, hours: hrs, tripOutHours: 0, isBuka: false, isLeave: true, isUnpaid: unpaid, isAnnualLeave, isTripOrOut: false, isOut: false }
@@ -1307,6 +1372,16 @@ export function reconcileKitchenCanteenLegacyRule(params: {
     .sort((a, b) => Number(a.checkin_time) - Number(b.checkin_time))
 
   if (validPunches.length === 0) {
+    if (STATUTORY_HOLIDAYS.has(ymd)) {
+      return {
+        reconciled: true,
+        dayType: 1,
+        exceptionInfos: [],
+        rawWorkH: 0,
+        stdWorkH: targetStdH,
+        punchesText: '',
+      }
+    }
     return {
       reconciled: true,
       dayType: 0,
@@ -1629,6 +1704,7 @@ export function applyHourlyWeekendSwap(params: {
   financeGroup: string
   shouldAttendDays: number
   regularHours: number
+  regularHoursForDeficit?: number
   weekdayOvertimeHours: number
   weekendOvertimeHours: number
   dayDivisor: number
@@ -1643,6 +1719,7 @@ export function applyHourlyWeekendSwap(params: {
     financeGroup,
     shouldAttendDays,
     regularHours,
+    regularHoursForDeficit,
     weekdayOvertimeHours,
     weekendOvertimeHours,
     dayDivisor,
@@ -1659,7 +1736,8 @@ export function applyHourlyWeekendSwap(params: {
   }
 
   const targetRegH = round2(shouldAttendDays * dayDivisor)
-  const deficitH = round2(Math.max(0, targetRegH - regularHours))
+  const baseRegForDeficit = regularHoursForDeficit ?? regularHours
+  const deficitH = round2(Math.max(0, targetRegH - baseRegForDeficit))
   if (deficitH <= 0) {
     return {
       regularHours: round2(regularHours),
@@ -1774,6 +1852,7 @@ export function resolveOfficeDayCalculation(params: {
   compLeaveHours?: number
   bukaCount?: number
   ymd?: string
+  isPastDay?: boolean
   rawPunches?: OfficeRawPunchItem[]
   earliestSec?: number
   latestSec?: number
@@ -1784,6 +1863,7 @@ export function resolveOfficeDayCalculation(params: {
   holidayOtH: number
   exceptionInfos: any[]
   tripOutCovered: boolean
+  bukaCovered: boolean
   nightAllowance: number
   nightAllowanceNote: string
 } {
@@ -1810,6 +1890,7 @@ export function resolveOfficeDayCalculation(params: {
     compLeaveHours = 0,
     bukaCount = 0,
     ymd = '',
+    isPastDay = true,
     rawPunches = [],
     earliestSec = 0,
     latestSec = 0,
@@ -2059,7 +2140,7 @@ export function resolveOfficeDayCalculation(params: {
     }
   }
 
-  const effectiveExceptions = tripOutCovered
+  let effectiveExceptions = tripOutCovered
     ? (exceptionInfos || []).filter((ex) => {
         const code = Number(ex?.exception || 0)
         return code !== 3 && code !== 4
@@ -2067,6 +2148,36 @@ export function resolveOfficeDayCalculation(params: {
     : bukaCovered
       ? (exceptionInfos || []).filter((ex) => Number(ex?.exception || 0) !== 3)
       : exceptionInfos
+
+  // 办公室已结束工作日全天 0 打卡且无任何请假/出差/外出/补卡时，企微 4 卡规则可能返回「缺卡1次+旷工4h」；
+  // 此时统一归并为全天旷工（按当日标准工时，上限 dayDivisor），避免被低估为 0.5 天旷工
+  if (
+    isPastDay
+    && dayType === 0
+    && !isStatHoliday
+    && !isGuard
+    && checkinCount === 0
+    && regH === 0
+    && !tripOutCovered
+    && unpaidLeaveHours <= 0
+    && compLeaveHours <= 0
+    && bukaCount <= 0
+  ) {
+    const hasMissingOrAbsent = (effectiveExceptions || []).some((ex) => {
+      const code = Number(ex?.exception || 0)
+      return (code === 3 || code === 4) && (Number(ex?.count || 0) > 0 || Number(ex?.duration || 0) > 0)
+    })
+    if (hasMissingOrAbsent) {
+      const maxRegH = dayDivisor > 0 ? dayDivisor : (stdWorkH > 0 ? stdWorkH : 8)
+      const fullAbsentH = stdWorkH > 0 ? Math.min(stdWorkH, maxRegH) : maxRegH
+      const fullAbsentSec = Math.round(fullAbsentH * 3600)
+      const otherEx = (effectiveExceptions || []).filter((ex) => {
+        const code = Number(ex?.exception || 0)
+        return code !== 3 && code !== 4
+      })
+      effectiveExceptions = [...otherEx, { exception: 4, count: 1, duration: fullAbsentSec }]
+    }
+  }
 
   let nightAllowance = 0
   let nightAllowanceNote = ''
@@ -2082,9 +2193,40 @@ export function resolveOfficeDayCalculation(params: {
     holidayOtH,
     exceptionInfos: effectiveExceptions,
     tripOutCovered,
+    bukaCovered,
     nightAllowance,
     nightAllowanceNote,
   }
+}
+
+/**
+ * 车间班次结合当日企微审批（出差/外出/年假/补卡/请假）核定最终状态：
+ * - 出差/外出/年假（creditedDutyHours > 0）或补卡（bukaCount > 0）：消除「漏卡」与「时长过短(<0.5h)」并判为「正常」；
+ * - 事假/病假/调休等请假总时长 >= 4h（半天及以上）：消除「漏卡」与「时长过短(<0.5h)」并判为「请假」（不计异常、不虚增正班）；
+ * - 仅请 < 4h 短假且无出差/外出/年假/补卡：维持原异常状态，避免真漏卡被吞。
+ */
+export function resolveWorkshopShiftApprovalStatus(params: {
+  status: string
+  creditedDutyHours: number
+  bukaCount: number
+  leaveHours: number
+}): {
+  status: string
+  isAnomaly: boolean
+  clearMissingSlots: boolean
+} {
+  const { status, creditedDutyHours, bukaCount, leaveHours } = params
+  const isMissingOrShort = status.startsWith('漏卡') || status === '时长过短(<0.5h)'
+  if (!isMissingOrShort) {
+    return { status, isAnomaly: status !== '正常', clearMissingSlots: status === '正常' }
+  }
+  if (creditedDutyHours > 0 || bukaCount > 0) {
+    return { status: '正常', isAnomaly: false, clearMissingSlots: true }
+  }
+  if (leaveHours >= 4) {
+    return { status: '请假', isAnomaly: false, clearMissingSlots: true }
+  }
+  return { status, isAnomaly: true, clearMissingSlots: false }
 }
 
 export function buildOfficeDayPunchDetails(params: {
@@ -2093,6 +2235,9 @@ export function buildOfficeDayPunchDetails(params: {
   noonReconciled?: boolean
   legacyReconciled?: boolean
   tripOutCovered?: boolean
+  annualLeaveCovered?: boolean
+  bukaCovered?: boolean
+  fullDayLeaveCovered?: boolean
   fallbackEarliest?: string
   fallbackLatest?: string
 }): {
@@ -2106,6 +2251,9 @@ export function buildOfficeDayPunchDetails(params: {
     noonReconciled = false,
     legacyReconciled = false,
     tripOutCovered = false,
+    annualLeaveCovered = false,
+    bukaCovered = false,
+    fullDayLeaveCovered = false,
     fallbackEarliest = '',
     fallbackLatest = '',
   } = params
@@ -2168,13 +2316,40 @@ export function buildOfficeDayPunchDetails(params: {
     }
 
     if (isMissingRaw && tripOutCovered) {
-      const note = [rawNote, '出差/外出已抵扣'].filter(Boolean).join('；')
+      const label = annualLeaveCovered ? '年假' : '出差/外出'
+      const note = [rawNote, annualLeaveCovered ? '年假已抵扣' : '出差/外出已抵扣'].filter(Boolean).join('；')
       allPunches.push({
         time: '',
         schTime,
         checkinType,
         status: 'normal',
-        label: '出差/外出',
+        label,
+        note,
+      })
+      continue
+    }
+
+    if (isMissingRaw && bukaCovered) {
+      const note = [rawNote, '补卡已抵扣'].filter(Boolean).join('；')
+      allPunches.push({
+        time: '',
+        schTime,
+        checkinType,
+        status: 'normal',
+        label: '补卡',
+        note,
+      })
+      continue
+    }
+
+    if (isMissingRaw && fullDayLeaveCovered) {
+      const note = [rawNote, '请假已覆盖'].filter(Boolean).join('；')
+      allPunches.push({
+        time: '',
+        schTime,
+        checkinType,
+        status: 'normal',
+        label: '请假',
         note,
       })
       continue
@@ -2331,6 +2506,8 @@ export async function loadArchivedDepartedAttendance(
   if (!byUser.size) return []
 
   const departedIds = [...byUser.keys()]
+  const punchStartDate = unixToUtc8Parts(parseYmdToUtc8Start(startDate) - 86400).date
+  const punchStartMinTs = parseYmdToUtc8Start(startDate) - 24 * 3600
   const punchEndDate = unixToUtc8Parts(parseYmdToUtc8Start(endDate) + 86400).date
   try {
     const [punchRows] = await pool.query<RowDataPacket[]>(
@@ -2341,7 +2518,7 @@ export async function loadArchivedDepartedAttendance(
         WHERE userid IN (?) AND work_date BETWEEN ? AND ?
         ORDER BY checkin_time ASC
       `),
-      [departedIds, startDate, punchEndDate],
+      [departedIds, punchStartDate, punchEndDate],
     )
     for (const r of punchRows) {
       const userid = String(r.userid || '').trim()
@@ -2350,12 +2527,12 @@ export async function loadArchivedDepartedAttendance(
       const checkinTime = Number(r.checkin_time || 0)
       const schCheckinTime = Number(r.sch_checkin_time || 0)
       const exceptionType = String(r.exception_type || '').trim()
-      if (checkinTime > 0 && exceptionType !== '未打卡') {
+      if (checkinTime >= punchStartMinTs && exceptionType !== '未打卡') {
         item.wsPunches.push(checkinTime)
       }
       const refTs = schCheckinTime || checkinTime
       const dt = refTs > 0 ? unixToUtc8Parts(refTs).date : String(r.work_date || '').trim()
-      if (dt) {
+      if (dt && dt >= startDate && dt <= endDate) {
         if (!item.officeRawByDate.has(dt)) item.officeRawByDate.set(dt, [])
         item.officeRawByDate.get(dt)!.push({
           checkin_type: String(r.checkin_type || '').trim(),
@@ -2512,7 +2689,9 @@ export type FallbackGroupCandidate = {
   groupid: number
   groupName: string
   financeGroup: string
+  rawFinanceGroup?: string
   profileRemark: string
+  rawProfileRemark?: string
 }
 
 /**
@@ -2605,7 +2784,9 @@ export function resolveFallbackGroupCandidates(params: {
       groupid: DEFAULT_FALLBACK_GROUP_ID,
       groupName: fallbackGroupName,
       financeGroup,
+      rawFinanceGroup: profile?.financeGroup || '',
       profileRemark: profile?.remark || '',
+      rawProfileRemark: profile?.remark || '',
     })
   }
   return candidates
@@ -2661,8 +2842,10 @@ export function buildFallbackGroupWarningRecords(params: {
       groupid: cand.groupid,
       groupName: cand.groupName || `通用(${cand.groupid}-待分配)`,
       financeGroup: cand.financeGroup,
+      rawFinanceGroup: cand.rawFinanceGroup ?? '',
       isExempt: false,
       profileRemark,
+      rawProfileRemark: cand.rawProfileRemark ?? cand.profileRemark,
       calcMode: '企微规则',
       shouldAttendDays: 0,
       regularDays: 0,
@@ -2749,8 +2932,8 @@ export async function calculateWecomAttendanceReport(
 
   // 1. Parallel fetch: WeCom users, departments, checkin rules, and MySQL finance profiles
   const [usersRes, deptsRes, rulesRes, profileMap] = await Promise.all([
-    fetchJson(`https://qyapi.weixin.qq.com/cgi-bin/user/list?access_token=${encodeURIComponent(token)}&department_id=1&fetch_child=1`, { method: 'GET' }),
-    fetchJson(`https://qyapi.weixin.qq.com/cgi-bin/department/list?access_token=${encodeURIComponent(token)}`, { method: 'GET' }),
+    getWecom(token, 'user/list', { department_id: '1', fetch_child: '1' }),
+    getWecom(token, 'department/list'),
     postWecom(token, 'checkin/getcorpcheckinoption', {}),
     loadAttendanceProfiles(pool),
   ])
@@ -2780,34 +2963,47 @@ export async function calculateWecomAttendanceReport(
     groupid: number
     groupName: string
     financeGroup: string
+    rawFinanceGroup: string
     isExempt: boolean
     isArchivedDeparted: boolean
     profileRemark: string
+    rawProfileRemark: string
     calcMode: '车间工时' | '企微规则'
   }
   const targets: TargetEmp[] = []
   const seenUids = new Set<string>()
+  const allOfficeSixDayEmps: Array<{ userid: string; groupid: number; isExempt?: boolean }> = []
+  const seenOfficeSixDayUids = new Set<string>()
   const sortedGroups = [...(rulesRes?.group || [])].sort((a: any, b: any) => Number(a.groupid) - Number(b.groupid))
   for (const g of sortedGroups) {
     const gid = Number(g.groupid)
     if (gid === DEFAULT_FALLBACK_GROUP_ID) continue
     const isWs = WORKSHOP_GROUP_IDS.has(gid)
     const isGuard = GUARD_GROUP_IDS.has(gid)
-    if (scope === 'workshop' && !isWs) continue
-    if (scope === 'guard' && !isGuard) continue
-    if (scope === 'office' && (isWs || isGuard)) continue
 
     for (const rawUid of g?.range?.userid || []) {
       const uid = String(rawUid || '').trim()
-      if (!uid || seenUids.has(uid)) continue
+      if (!uid) continue
       const u = userMap.get(uid)
       if (!u || !u.active) continue
 
       const profile = profileMap.get(uid)
-      const employeeCode = profile?.employeeCode || ''
-      const financeGroup = profile?.financeGroup || defaultFinanceGroupForWecomGroup(gid)
       const isExempt = Boolean(profile?.isExempt)
-      const profileRemark = profile?.remark || ''
+      if (OFFICE_SIX_DAY_GROUP_IDS.has(gid) && !seenOfficeSixDayUids.has(uid)) {
+        seenOfficeSixDayUids.add(uid)
+        allOfficeSixDayEmps.push({ userid: uid, groupid: gid, isExempt })
+      }
+
+      if (scope === 'workshop' && !isWs) continue
+      if (scope === 'guard' && !isGuard) continue
+      if (scope === 'office' && (isWs || isGuard)) continue
+      if (seenUids.has(uid)) continue
+
+      const employeeCode = profile?.employeeCode || ''
+      const rawFinanceGroup = profile?.financeGroup || ''
+      const financeGroup = rawFinanceGroup || defaultFinanceGroupForWecomGroup(gid)
+      const rawProfileRemark = profile?.remark || ''
+      const profileRemark = rawProfileRemark
 
       if (filterFinanceGroup && financeGroup !== filterFinanceGroup) continue
       if (
@@ -2830,9 +3026,11 @@ export async function calculateWecomAttendanceReport(
         groupid: gid,
         groupName: String(g.groupname || `规则${gid}`),
         financeGroup,
+        rawFinanceGroup,
         isExempt,
         isArchivedDeparted: false,
         profileRemark,
+        rawProfileRemark,
         calcMode: isWs ? '车间工时' : '企微规则',
       })
     }
@@ -2849,10 +3047,15 @@ export async function calculateWecomAttendanceReport(
   })
 
   // Merge archived departed staff (resigned & deleted from WeCom) who have records in [startDate, endDate]
+  // 排除全部企微在职员工（含部门级规则、跨组调动、被筛选条件过滤及 18 组在职人员），杜绝把在职员工误当离职归档或重复输出
+  const excludeForArchive = new Set<string>(seenUids)
+  for (const [uid, u] of userMap.entries()) {
+    if (u.active) excludeForArchive.add(uid)
+  }
   const archivedDeparted = await loadArchivedDepartedAttendance(pool, {
     startDate,
     endDate,
-    excludeUserIds: seenUids,
+    excludeUserIds: excludeForArchive,
   })
   const daydataByUser = new Map<string, any[]>()
   const wsPunchesByUser = new Map<string, number[]>()
@@ -2868,11 +3071,12 @@ export async function calculateWecomAttendanceReport(
 
     const profile = profileMap.get(dep.userid)
     const employeeCode = profile?.employeeCode || ''
-    const financeGroup = profile?.financeGroup || defaultFinanceGroupForWecomGroup(gid)
+    const rawFinanceGroup = profile?.financeGroup || ''
+    const financeGroup = rawFinanceGroup || defaultFinanceGroupForWecomGroup(gid)
     const isExempt = Boolean(profile?.isExempt)
-    const baseRemark = profile?.remark || ''
-    const profileRemark = baseRemark
-      ? (baseRemark.includes('离职归档') ? baseRemark : `${baseRemark}；离职归档`)
+    const rawProfileRemark = profile?.remark || ''
+    const profileRemark = rawProfileRemark
+      ? (rawProfileRemark.includes('离职归档') ? rawProfileRemark : `${rawProfileRemark}；离职归档`)
       : '离职归档'
     const empName = profile?.employeeName || dep.employeeName || dep.userid
     const dept = dep.dept || '默认部门'
@@ -2898,9 +3102,11 @@ export async function calculateWecomAttendanceReport(
       groupid: gid,
       groupName: dep.groupName,
       financeGroup,
+      rawFinanceGroup,
       isExempt,
       isArchivedDeparted: true,
       profileRemark,
+      rawProfileRemark,
       calcMode: isWs ? '车间工时' : '企微规则',
     })
     daydataByUser.set(dep.userid, dep.daydata)
@@ -2935,22 +3141,30 @@ export async function calculateWecomAttendanceReport(
     }
   }
 
-  const chunks = splitDateChunks(startDate, endDate, 30)
+  const chunks = splitDateChunks(startDate, endDate, 28)
   const liveTargets = targets.filter((t) => !t.isArchivedDeparted)
-  const allUids = liveTargets.map((t) => t.userid)
+  const hasOfficeSixDayTarget = targets.some((t) => OFFICE_SIX_DAY_GROUP_IDS.has(t.groupid))
+  const daydataUidSet = new Set(liveTargets.map((t) => t.userid))
+  if (hasOfficeSixDayTarget) {
+    for (const emp of allOfficeSixDayEmps) {
+      daydataUidSet.add(emp.userid)
+    }
+  }
+  const allUids = Array.from(daydataUidSet)
   const wsUids = liveTargets
     .filter((t) => t.calcMode === '车间工时' || t.financeGroup === '保安' || GUARD_GROUP_IDS.has(t.groupid))
     .map((t) => t.userid)
   const officeUids = liveTargets
     .filter((t) => t.calcMode === '企微规则' && t.financeGroup !== '保安' && !GUARD_GROUP_IDS.has(t.groupid))
     .map((t) => t.userid)
-  const fallbackUids = fallbackCandidates.map((c) => c.userid)
+  const fallbackUids = fallbackCandidates.filter((c) => !seenUids.has(c.userid)).map((c) => c.userid)
   const fallbackPunchesByUser = new Map<string, number[]>()
 
-  // 2 & 3. Fetch WeCom daydata (ALL live targets) & raw punches (Workshop + Office/Guard live targets) in parallel
+  // 2 & 3. Fetch WeCom daydata (ALL live targets + office six-day population when needed) & raw punches in parallel
 
   const tasks: Array<() => Promise<void>> = []
-  for (const chunk of chunks) {
+  for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+    const chunk = chunks[chunkIdx]!
     const st = parseYmdToUtc8Start(chunk.start)
     const et = parseYmdToUtc8End(chunk.end)
     for (let i = 0; i < allUids.length; i += BATCH_USERS) {
@@ -2970,13 +3184,15 @@ export async function calculateWecomAttendanceReport(
       })
     }
     if (wsUids.length) {
+      // 首段完整回看前一日（st - 24h），确保前日白班/中班自然完整聚类，避免 12:00 拦腰截断残留 17:xx 末卡误吸次日早卡
+      const stRaw = chunkIdx === 0 ? st - 24 * 3600 : st
       const etRaw = et + 12 * 3600
       for (let i = 0; i < wsUids.length; i += BATCH_USERS) {
         const batch = wsUids.slice(i, i + BATCH_USERS)
         tasks.push(async () => {
           const res = await postWecom(token, 'checkin/getcheckindata', {
             opencheckindatatype: 3,
-            starttime: st,
+            starttime: stRaw,
             endtime: etRaw,
             useridlist: batch,
           })
@@ -3055,18 +3271,31 @@ export async function calculateWecomAttendanceReport(
   const dailyDetails: DailyAttendanceRow[] = []
   const anomalies: DailyAttendanceRow[] = []
 
+  const todaySec = Math.floor(Date.now() / 1000)
+  const todayYmd = unixToUtc8Parts(todaySec).date
+  const yesterdayYmd = unixToUtc8Parts(todaySec - 86400).date
+  const includesToday = startDate <= todayYmd && endDate >= todayYmd
+  const completedEndDate = includesToday ? yesterdayYmd : endDate
+
   const fiveDayCount = countExpectedWorkdays(startDate, endDate, 'five_day')
   const sixDayCount = countExpectedWorkdays(startDate, endDate, 'six_day')
+  const completedFiveDayCount = completedEndDate >= startDate ? countExpectedWorkdays(startDate, completedEndDate, 'five_day') : 0
+  const officePopForAutoOff = hasOfficeSixDayTarget
+    ? [
+        ...allOfficeSixDayEmps,
+        ...targets.filter((t) => t.isArchivedDeparted && OFFICE_SIX_DAY_GROUP_IDS.has(t.groupid)),
+      ]
+    : targets
   const autoOffSaturdays = detectTemporaryOffSaturdays({
     startDate,
     endDate,
-    officeEmployees: targets,
+    officeEmployees: officePopForAutoOff,
     daydataByUser,
   })
   const exemptOffSaturdays = detectExemptOffSaturdays({
     startDate,
     endDate,
-    officeEmployees: targets,
+    officeEmployees: officePopForAutoOff,
     daydataByUser,
     autoOffSaturdays,
   })
@@ -3248,8 +3477,10 @@ export async function calculateWecomAttendanceReport(
         groupid: emp.groupid,
         groupName: emp.groupName,
         financeGroup: emp.financeGroup,
+        rawFinanceGroup: emp.rawFinanceGroup,
         isExempt: true,
         profileRemark: emp.profileRemark,
+        rawProfileRemark: emp.rawProfileRemark,
         calcMode: emp.calcMode,
         shouldAttendDays,
         regularDays: shouldAttendDays,
@@ -3297,6 +3528,7 @@ export async function calculateWecomAttendanceReport(
       let nightShiftDays = 0
       let midShiftDays = 0
       let regSum = 0
+      let completedRegSum = 0
       let wkdayOtSum = 0
       let wkndOtSum = 0
       let holOtSum = 0
@@ -3314,6 +3546,7 @@ export async function calculateWecomAttendanceReport(
       let anomalyDays = 0
       let absentDays = round2(empExplicitAbsentHours / dayDivisor)
       const coveredDates = new Set<string>()
+      const appliedSpDates = new Set<string>()
       const shiftAttendEntries: Array<{ date: string; shiftType: string; regularHours: number; weekendOvertimeHours: number }> = []
 
       for (const spts of shifts) {
@@ -3326,19 +3559,29 @@ export async function calculateWecomAttendanceReport(
         if (analyzed.date < startDate || analyzed.date > endDate) continue
         coveredDates.add(analyzed.date)
 
-        const tripOutH = spDay?.tripOutHours || 0
-        const annualLeaveH = spDay?.annualLeaveHours || 0
+        const isFirstSpForDate = !appliedSpDates.has(analyzed.date)
+        if (spDay) appliedSpDates.add(analyzed.date)
+
+        const tripOutH = isFirstSpForDate ? (spDay?.tripOutHours || 0) : 0
+        const annualLeaveH = isFirstSpForDate ? (spDay?.annualLeaveHours || 0) : 0
         const creditedDutyH = round2(tripOutH + annualLeaveH)
         const effRegularHours = analyzed.dayKind === 'workday' && creditedDutyH > 0
           ? round2(Math.min(dayDivisor, analyzed.regularHours + creditedDutyH))
           : analyzed.regularHours
-        const effStatus = creditedDutyH > 0 && analyzed.status.startsWith('漏卡') ? '正常' : analyzed.status
+        const approvalResolution = resolveWorkshopShiftApprovalStatus({
+          status: analyzed.status,
+          creditedDutyHours: creditedDutyH,
+          bukaCount: isFirstSpForDate ? (spDay?.bukaCount || 0) : 0,
+          leaveHours: isFirstSpForDate ? (spDay?.leaveHours || 0) : 0,
+        })
+        const effStatus = approvalResolution.status
 
         if (analyzed.shiftType === '白班') dayShiftDays += 1
         else if (analyzed.shiftType === '夜班') nightShiftDays += 1
         else if (analyzed.shiftType === '中班') midShiftDays += 1
 
         regSum += effRegularHours
+        if (analyzed.date <= completedEndDate) completedRegSum += effRegularHours
         wkdayOtSum += analyzed.weekdayOvertimeHours
         wkndOtSum += analyzed.weekendOvertimeHours
         holOtSum += analyzed.holidayOvertimeHours
@@ -3363,7 +3606,7 @@ export async function calculateWecomAttendanceReport(
           early1to10Count += analyzed.early1to10Count
           earlyOver10Count += analyzed.earlyOver10Count
         }
-        if (effStatus !== '正常') anomalyDays += 1
+        if (approvalResolution.isAnomaly) anomalyDays += 1
 
         const row: DailyAttendanceRow = {
           userid: emp.userid,
@@ -3382,7 +3625,7 @@ export async function calculateWecomAttendanceReport(
               : analyzed.shiftType,
           punchCount: analyzed.punchCount,
           punchesText: analyzed.punchesText,
-          missingSlotsText: effStatus === '正常' ? '' : analyzed.missingSlotsText,
+          missingSlotsText: approvalResolution.clearMissingSlots ? '' : analyzed.missingSlotsText,
           allPunches: analyzed.allPunches,
           rawHours: analyzed.rawHours,
           regularHours: effRegularHours,
@@ -3392,14 +3635,14 @@ export async function calculateWecomAttendanceReport(
           overtimeHours: analyzed.overtimeHours,
           lateMinutes: analyzed.lateMinutes,
           earlyMinutes: analyzed.earlyMinutes,
-          absentDays: spDay?.explicitAbsentHours ? round2(spDay.explicitAbsentHours / dayDivisor) : 0,
+          absentDays: isFirstSpForDate && spDay?.explicitAbsentHours ? round2(spDay.explicitAbsentHours / dayDivisor) : 0,
           nightAllowance: analyzed.nightAllowance,
           nightAllowanceNote: analyzed.nightAllowanceNote,
           leaveText: spDay ? spDay.texts.join('、') : '',
           status: effStatus,
         }
         dailyDetails.push(row)
-        if (row.status !== '正常') anomalies.push(row)
+        if (approvalResolution.isAnomaly) anomalies.push(row)
       }
 
       for (const [ymd, spDay] of spByDate.entries()) {
@@ -3410,6 +3653,7 @@ export async function calculateWecomAttendanceReport(
         const creditedRegH = isDutyWorkday ? round2(Math.min(dayDivisor, creditedDutyH)) : 0
         if (isDutyWorkday) {
           regSum += creditedRegH
+          if (ymd <= completedEndDate) completedRegSum += creditedRegH
           dayShiftDays += 1
           shiftAttendEntries.push({
             date: ymd,
@@ -3451,8 +3695,9 @@ export async function calculateWecomAttendanceReport(
 
       const swapped = applyHourlyWeekendSwap({
         financeGroup: emp.financeGroup,
-        shouldAttendDays: expectedDays,
+        shouldAttendDays: includesToday ? completedFiveDayCount : expectedDays,
         regularHours: regSum,
+        regularHoursForDeficit: includesToday ? completedRegSum : regSum,
         weekdayOvertimeHours: wkdayOtSum,
         weekendOvertimeHours: wkndOtSum,
         dayDivisor,
@@ -3478,8 +3723,10 @@ export async function calculateWecomAttendanceReport(
         groupid: emp.groupid,
         groupName: emp.groupName,
         financeGroup: emp.financeGroup,
+        rawFinanceGroup: emp.rawFinanceGroup,
         isExempt: false,
         profileRemark: emp.profileRemark,
+        rawProfileRemark: emp.rawProfileRemark,
         calcMode: emp.calcMode,
         shouldAttendDays: expectedDays,
         regularDays,
@@ -3528,15 +3775,18 @@ export async function calculateWecomAttendanceReport(
       let regSum = 0
       let rawSum = 0
       let nightAllowSum = 0
-      let absentDays = 0
+      let absentDays = round2(empExplicitAbsentHours / dayDivisor)
       let anomalyDays = 0
       const coveredDates = new Set<string>()
+      const appliedSpDates = new Set<string>()
 
       for (const spts of shifts) {
         const analyzed = analyzeGuardShift(spts)
         if (analyzed.date < startDate || analyzed.date > endDate) continue
         coveredDates.add(analyzed.date)
         const spDay = spByDate.get(analyzed.date)
+        const isFirstSpForDate = !appliedSpDates.has(analyzed.date)
+        if (spDay) appliedSpDates.add(analyzed.date)
 
         if (analyzed.shiftType === '保安白班') dayShiftDays += 1
         else if (analyzed.shiftType === '保安夜班') nightShiftDays += 1
@@ -3547,8 +3797,7 @@ export async function calculateWecomAttendanceReport(
         nightAllowSum += analyzed.nightAllowance
         const isAnom = analyzed.status !== '正常' && !spDay
         if (isAnom) anomalyDays += 1
-        const dayAbsent = spDay?.explicitAbsentHours ? round2(spDay.explicitAbsentHours / dayDivisor) : 0
-        if (dayAbsent > 0) absentDays = round2(absentDays + dayAbsent)
+        const dayAbsent = isFirstSpForDate && spDay?.explicitAbsentHours ? round2(spDay.explicitAbsentHours / dayDivisor) : 0
 
         const row: DailyAttendanceRow = {
           userid: emp.userid,
@@ -3585,9 +3834,6 @@ export async function calculateWecomAttendanceReport(
 
       for (const [ymd, spDay] of spByDate.entries()) {
         if (coveredDates.has(ymd)) continue
-        if (spDay.explicitAbsentHours) {
-          absentDays = round2(absentDays + spDay.explicitAbsentHours / dayDivisor)
-        }
         dailyDetails.push({
           userid: emp.userid,
           employeeCode: emp.employeeCode,
@@ -3629,8 +3875,10 @@ export async function calculateWecomAttendanceReport(
         groupid: emp.groupid,
         groupName: emp.groupName,
         financeGroup: emp.financeGroup,
+        rawFinanceGroup: emp.rawFinanceGroup,
         isExempt: false,
         profileRemark: emp.profileRemark,
+        rawProfileRemark: emp.rawProfileRemark,
         calcMode: emp.calcMode,
         shouldAttendDays: expectedDays,
         regularDays,
@@ -3672,8 +3920,10 @@ export async function calculateWecomAttendanceReport(
       // 办公室固定班 / 自由班 / 厨房食堂
       const isHourlyOrPiece = emp.financeGroup === '时薪' || emp.financeGroup === '计件'
       let shouldAttendDays = 0
+      let completedShouldAttendDays = 0
       let dayAttendCount = 0
       let regSum = 0
+      let completedRegSum = 0
       const dailyRegHoursList: number[] = []
       const officeDailyAttendByDate = new Map<string, { regularHours: number; weekendOvertimeHours: number }>()
       let wkdayOtSum = 0
@@ -3833,18 +4083,23 @@ export async function calculateWecomAttendanceReport(
           compLeaveHours: spDay?.compLeaveHours || 0,
           bukaCount: spDay?.bukaCount || 0,
           ymd,
+          isPastDay: ymd < todayYmd,
           rawPunches: dayRawPunches,
           earliestSec: Number(sumInfo.earliest_time || 0),
           latestSec: Number(sumInfo.lastest_time || 0),
         })
-        const { regH, workdayOtH, weekendOtH, holidayOtH, tripOutCovered, nightAllowance, nightAllowanceNote } = dayCalc
+        const { regH, workdayOtH, weekendOtH, holidayOtH, tripOutCovered, bukaCovered, nightAllowance, nightAllowanceNote } = dayCalc
         const ex = formatOfficeExceptions(dayCalc.exceptionInfos)
 
-        if (dayType === 0 && !isStatHoliday) shouldAttendDays += 1
+        if (dayType === 0 && !isStatHoliday) {
+          shouldAttendDays += 1
+          if (ymd <= completedEndDate) completedShouldAttendDays += 1
+        }
         if (dayType === 1 && checkinCount === 0 && !spDay) continue
 
         if (checkinCount > 0 || tripOutCovered) dayAttendCount += 1
         regSum += regH
+        if (ymd <= completedEndDate) completedRegSum += regH
         dailyRegHoursList.push(regH)
         const officeDayEntry = officeDailyAttendByDate.get(ymd) || { regularHours: 0, weekendOvertimeHours: 0 }
         officeDayEntry.regularHours += regH
@@ -3880,17 +4135,35 @@ export async function calculateWecomAttendanceReport(
 
         const earliest = formatSecHms(Number(sumInfo.earliest_time || 0))
         const latest = formatSecHms(Number(sumInfo.lastest_time || 0))
+        const fullDayLeaveCovered = Boolean(
+          dayType === 0
+          && !isStatHoliday
+          && !isGuard
+          && spDay
+          && spDay.leaveHours >= dayDivisor,
+        )
+        const annualLeaveCovered = Boolean(
+          tripOutCovered
+          && (spDay?.annualLeaveHours || 0) > 0
+          && (spDay?.tripOutHours || 0) <= 0,
+        )
         const punchDetails = buildOfficeDayPunchDetails({
           ymd,
           rawPunches: dayRawPunches,
           noonReconciled: noonFix.reconciled,
           legacyReconciled: isAnyLegacyReconciled,
           tripOutCovered,
+          annualLeaveCovered,
+          bukaCovered,
+          fullDayLeaveCovered,
           fallbackEarliest: earliest,
           fallbackLatest: latest,
         })
         const punchesText = noonFix.punchesText || punchDetails.punchesText
         const dayOt = round2(workdayOtH + weekendOtH + holidayOtH)
+        const officeRowStatus = fullDayLeaveCovered
+          ? '请假'
+          : (spDay && ex.status !== '正常' ? `${ex.status}(有审批)` : ex.status)
 
         const row: DailyAttendanceRow = {
           userid: emp.userid,
@@ -3909,7 +4182,7 @@ export async function calculateWecomAttendanceReport(
               : String(d?.base_info?.rule_info?.schedulename || '固定班'),
           punchCount: checkinCount,
           punchesText,
-          missingSlotsText: punchDetails.missingSlotsText,
+          missingSlotsText: fullDayLeaveCovered ? '' : punchDetails.missingSlotsText,
           allPunches: punchDetails.allPunches,
           rawHours: rawWorkH,
           regularHours: regH,
@@ -3923,13 +4196,29 @@ export async function calculateWecomAttendanceReport(
           nightAllowance,
           nightAllowanceNote,
           leaveText: spDay ? spDay.texts.join('、') : '',
-          status: spDay && ex.status !== '正常' ? `${ex.status}(有审批)` : ex.status,
+          status: officeRowStatus,
         }
         dailyDetails.push(row)
         if (ex.hasOtherAnomaly && !spDay) anomalies.push(row)
       }
 
-      const regularDays = computeOfficeRegularDays(dailyRegHoursList, dayDivisor, emp.groupid)
+      const officeSwapped = applyHourlyWeekendSwap({
+        financeGroup: emp.financeGroup,
+        shouldAttendDays: includesToday ? completedShouldAttendDays : shouldAttendDays,
+        regularHours: regSum,
+        regularHoursForDeficit: includesToday ? completedRegSum : regSum,
+        weekdayOvertimeHours: wkdayOtSum,
+        weekendOvertimeHours: wkndOtSum,
+        dayDivisor,
+        swapWeekend: swapWeekend && !emp.isArchivedDeparted,
+      })
+      regSum = officeSwapped.regularHours
+      wkdayOtSum = officeSwapped.weekdayOvertimeHours
+      wkndOtSum = officeSwapped.weekendOvertimeHours
+
+      const regularDays = officeSwapped.swappedHours > 0
+        ? round2(regSum / dayDivisor)
+        : computeOfficeRegularDays(dailyRegHoursList, dayDivisor, emp.groupid)
       const weekendOvertimeDays = round2(wkndOtSum / dayDivisor)
       const totalAttendDays = isHourlyOrPiece
         ? computeCappedTotalAttendDays(officeDailyAttendByDate.values(), dayDivisor)
@@ -3944,8 +4233,10 @@ export async function calculateWecomAttendanceReport(
         groupid: emp.groupid,
         groupName: emp.groupName,
         financeGroup: emp.financeGroup,
+        rawFinanceGroup: emp.rawFinanceGroup,
         isExempt: false,
         profileRemark: emp.profileRemark,
+        rawProfileRemark: emp.rawProfileRemark,
         calcMode: emp.calcMode,
         shouldAttendDays,
         regularDays,
@@ -3987,11 +4278,12 @@ export async function calculateWecomAttendanceReport(
   }
 
   // 5. Append warnings for active employees stuck in default fallback group (groupid=18) with real punches
-  if (fallbackCandidates.length) {
+  const dedupedFallbackCandidates = fallbackCandidates.filter((c) => !seenUids.has(c.userid))
+  if (dedupedFallbackCandidates.length) {
     const fallbackWarnings = buildFallbackGroupWarningRecords({
       startDate,
       endDate,
-      candidates: fallbackCandidates,
+      candidates: dedupedFallbackCandidates,
       punchesByUser: fallbackPunchesByUser,
     })
     employees.push(...fallbackWarnings.employees)
@@ -4026,7 +4318,7 @@ export async function calculateWecomAttendanceReport(
       totalLeaveCount: employees.filter((e) => Boolean(e.leaveSummary)).length,
       totalBukaCount: employees.reduce((s, e) => s + e.bukaCount, 0),
       totalAbsentDays: sumField((e) => e.absentDays),
-      totalAnomalyDays: anomalies.length,
+      totalAnomalyDays: employees.reduce((s, e) => s + e.anomalyDays, 0),
     },
     employees,
     dailyDetails,

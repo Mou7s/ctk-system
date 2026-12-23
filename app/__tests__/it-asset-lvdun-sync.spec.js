@@ -4,6 +4,7 @@ import {
   cleanLvDunDept,
   computeItAssetUsbControlDiffs,
   decodeTrDb,
+  extractLvDunHardware,
   resolveLvDunOwner,
 } from '../../server/utils/it-asset-lvdun-sync.ts'
 
@@ -188,6 +189,82 @@ describe('IT asset LvDun sync utils', () => {
       model: 'ThinkCentre M740t',
       remark: '',
     })
+  })
+
+  it('extracts hardware from lvdun bag and refreshes missing hardware fields on existing assets', () => {
+    const bag = {
+      '20202': [{ r: 0, v: 'XIAOMI' }],
+      '40114': [{ r: 0, v: 'TM2427' }],
+      '20301': [{ r: 0, v: '74243/26VU00975' }],
+      '20101': [{ r: 0, v: 'Intel(R) Core(TM) Ultra 5 125H' }],
+      '20602': [
+        { r: 0, v: '2GB' }, { r: 1, v: '2GB' }, { r: 2, v: '2GB' }, { r: 3, v: '2GB' },
+        { r: 4, v: '2GB' }, { r: 5, v: '2GB' }, { r: 6, v: '2GB' }, { r: 7, v: '2GB' },
+      ],
+      '20702': [{ r: 0, v: '512GB' }],
+      '20703': [{ r: 0, v: '固态硬盘' }],
+      '23001': [{ r: 0, v: '1' }],
+      '40101': [{ r: 0, v: 'Microsoft Windows 11 专业版' }],
+    }
+    expect(extractLvDunHardware(bag)).toEqual({
+      brand: '小米',
+      model: 'TM2427',
+      serialNo: '74243/26VU00975',
+      cpuSpec: 'Intel Core Ultra 5 125H',
+      memorySpec: '16GB',
+      diskSpec: '512GB SSD',
+      osVersion: 'Windows 11 专业版',
+      typeCode: '1',
+    })
+    expect(extractLvDunHardware({ '20101': [{ r: 0, v: 'Intel Pentium CPU G2030 @ 3.00GHz' }] }).cpuSpec).toBe(
+      'Intel Pentium CPU G2030 @ 3.00GHz',
+    )
+
+    const snapshot = {
+      groups: [{ id: 4, name: '物控部', pid: 0 }],
+      comps: [{ id: 2001, name: 'PC-2001', ip: '192.0.2.1', mac: 'aabbcc010001', nick: '测试机', gid: 4 }],
+      clast: [{ id: 2001, lot: '2026-12-21 09:00:00' }],
+      mce: [{ id: 2001, ld: 11, dk: 127, au: 0 }],
+      hw: { '2001': bag },
+    }
+    const existing = [
+      {
+        id: 123, asset_no: 'TK-PC-0123', asset_name: '办公台式机', device_type: 'desktop',
+        brand: null, model: null, serial_no: null, cpu_spec: null, memory_spec: null, disk_spec: null, os_version: null,
+        use_dept: '物控', user_userid: null, user_name: '测试机', status: 'in_use',
+        ip_address: '192.0.2.1', mac_address: 'AA:BB:CC:01:00:01', lvdun_id: 2001,
+        usb_control_status: 'whitelist', print_control_status: 'allowed', print_count: 0, remark: null,
+      },
+    ]
+    const plan = buildLvDunSyncPlan(snapshot, existing, [], { now: new Date('2026-12-21T10:00:00Z') })
+    expect(plan.updates).toHaveLength(1)
+    expect(plan.updates[0].hardwareChanges).toEqual([
+      { key: 'deviceType', label: '类型', oldValue: 'desktop', newValue: 'laptop' },
+      { key: 'assetName', label: '名称', oldValue: '办公台式机', newValue: '办公笔记本' },
+      { key: 'brand', label: '品牌', oldValue: '', newValue: '小米' },
+      { key: 'model', label: '型号', oldValue: '', newValue: 'TM2427' },
+      { key: 'serialNo', label: 'SN', oldValue: '', newValue: '74243/26VU00975' },
+      { key: 'cpuSpec', label: 'CPU', oldValue: '', newValue: 'Intel Core Ultra 5 125H' },
+      { key: 'memorySpec', label: '内存', oldValue: '', newValue: '16GB' },
+      { key: 'diskSpec', label: '硬盘', oldValue: '', newValue: '512GB SSD' },
+      { key: 'osVersion', label: '系统', oldValue: '', newValue: 'Windows 11 专业版' },
+    ])
+
+    const serverPlan = buildLvDunSyncPlan(
+      snapshot,
+      [
+        {
+          id: 115, asset_no: 'TK-PC-0115', asset_name: '服务器', device_type: 'server',
+          brand: null, model: null, serial_no: null, cpu_spec: 'i3-4130', memory_spec: '12GB', disk_spec: '233GB', os_version: 'Windows Server 2022',
+          use_dept: '物控', user_userid: null, user_name: null, status: 'in_use',
+          ip_address: '192.0.2.1', mac_address: 'AA:BB:CC:01:00:01', lvdun_id: 2001,
+          usb_control_status: 'whitelist', print_control_status: 'allowed', print_count: 0, remark: null,
+        },
+      ],
+      [],
+      { now: new Date('2026-12-21T10:00:00Z') },
+    )
+    expect(serverPlan.updates).toEqual([])
   })
 
   it('evaluates LvDun USB control status accurately across group/computer rules, module bits, exemptions, unauthorized, and MAC fallback', () => {

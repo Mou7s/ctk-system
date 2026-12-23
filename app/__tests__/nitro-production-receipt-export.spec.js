@@ -104,11 +104,45 @@ describe('Nitro production-receipt matrix export route', () => {
     expect(state.executeBillQuery).not.toHaveBeenCalled()
   })
 
-  it('applies the list keyword filters and rejects cross-month ranges', async () => {
-    state.query = { beginDate: '2026-08-25', endDate: '2026-09-05' }
+  it('exports cross-month ranges continuously on one sheet and handles cross-year dates', async () => {
+    state.query = { beginDate: '2026-11-30', endDate: '2026-12-02' }
+    state.executeBillQuery.mockResolvedValueOnce([
+      ['2026-11-30 09:00:00', 'M001', '物料A', 'SOT-23 单芯', 10],
+      ['2026-12-02 10:00:00', 'M001', '物料A', 'SOT-23 单芯', 5],
+    ])
+
+    const result = await handler({})
+    expect(Buffer.isBuffer(result)).toBe(true)
+    const { workbook, sheet, rows } = rowsOf(result)
+    expect(workbook.SheetNames).toEqual(['20261130-20261202'])
+    expect(rows[0][0]).toBe('11-30~12-02')
+    expect(rows[0][1]).toBe('2026-11-30至2026-12-02 塑封 SOT-23入库明细')
+    expect(rows[4][0]).toBe('11-30')
+    expect(rows[5][0]).toBe('12-1')
+    expect(rows[6][0]).toBe('12-2')
+    expect(rows.at(-1)[0]).toBe('区间合计')
+    expect(sheet['B8'].f).toBe('SUM(B5:B7)')
+    expect(decodeURIComponent(state.setResponseHeader.mock.calls[1][2])).toContain('成品入库明细表_20261130_20261202.xlsx')
+
+    state.setResponseHeader.mockReset()
+    state.query = { beginDate: '2026-12-31', endDate: '2027-01-01' }
+    state.executeBillQuery.mockResolvedValueOnce([
+      ['2026-12-31 09:00:00', 'M001', '物料A', 'SOT-23 单芯', 4],
+      ['2027-01-01 09:00:00', 'M001', '物料A', 'SOT-23 单芯', 6],
+    ])
+    const crossYearResult = await handler({})
+    const crossYear = rowsOf(crossYearResult)
+    expect(crossYear.workbook.SheetNames).toEqual(['20261231-20270101'])
+    expect(crossYear.rows[0][0]).toBe('26-12-31~27-01-01')
+    expect(crossYear.rows[4][0]).toBe('26-12-31')
+    expect(crossYear.rows[5][0]).toBe('27-1-1')
+  })
+
+  it('applies the list keyword filters and enforces span and row caps', async () => {
+    state.query = { beginDate: '2026-08-01', endDate: '2026-11-05' }
     await expect(handler({})).resolves.toEqual({
       code: 400,
-      msg: '月度入库明细表按月导出，请选择同一月份内的日期范围',
+      msg: '单次导出日期跨度不能超过 93 天，请缩小日期范围或分批导出',
     })
     expect(state.executeBillQuery).not.toHaveBeenCalled()
 
@@ -133,5 +167,20 @@ describe('Nitro production-receipt matrix export route', () => {
     expect(filterString).toContain("FMoBillNo like '%MO2608%'")
     expect(filterString).toContain("FStockId.FNumber like '%CTK11%'")
     expect(filterString).toContain("FDocumentStatus='C'")
+  })
+
+  it('rejects exports that exceed the 20,000-row cap instead of silently truncating', async () => {
+    state.query = { beginDate: '2026-08-01', endDate: '2026-09-30' }
+    const fullBatch = Array.from({ length: 1000 }, () => ['2026-08-01 08:00:00', 'M001', '物料A', 'SOT-23 单芯', 1])
+    for (let i = 0; i < 20; i += 1) {
+      state.executeBillQuery.mockResolvedValueOnce(fullBatch)
+    }
+    state.executeBillQuery.mockResolvedValueOnce([['2026-09-30 08:00:00', 'M001', '物料A', 'SOT-23 单芯', 1]])
+
+    await expect(handler({})).resolves.toEqual({
+      code: 400,
+      msg: '所选日期范围内明细超过 20,000 行，请缩小日期范围后导出',
+    })
+    expect(state.executeBillQuery).toHaveBeenCalledTimes(21)
   })
 })

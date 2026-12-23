@@ -94,6 +94,39 @@ export function formatItAssetHardwareSummary(asset = {}) {
     .join(' / ')
 }
 
+export function formatItAssetCpuShort(value) {
+  const raw = cleanText(value)
+  if (!raw) return ''
+  return raw
+    .replace(/\(R\)|\(TM\)/gi, '')
+    .replace(/\b(Intel|AMD)\s*/i, '')
+    .replace(/\bCore\s*/i, '')
+    .replace(/\s*@\s*[\d.]+\s*GHz/i, '')
+    .replace(/\s+with\s+Radeon Graphics/i, '')
+    .replace(/\s+CPU\b/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function compactCapacityText(value) {
+  return cleanText(value)
+    .replace(/\b(\d+(?:\.\d+)?)\s*GB\b/gi, '$1G')
+    .replace(/\b(\d+(?:\.\d+)?)\s*TB\b/gi, '$1T')
+    .replace(/\s*\+\s*/g, '+')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function formatItAssetLabelConfig(asset = {}) {
+  return [
+    formatItAssetCpuShort(asset?.cpuSpec || asset?.cpu_spec),
+    compactCapacityText(asset?.memorySpec || asset?.memory_spec),
+    compactCapacityText(asset?.diskSpec || asset?.disk_spec),
+  ]
+    .filter(Boolean)
+    .join('/')
+}
+
 export function buildItAssetQrPayload(asset = {}, mode = 'asset_no') {
   const assetNo = cleanText(asset?.assetNo || asset?.asset_no)
   if (mode !== 'summary') {
@@ -137,7 +170,7 @@ export function formatItAssetLabelFields(asset = {}) {
 
 export function buildItAssetLabelRows(asset = {}) {
   const fields = formatItAssetLabelFields(asset)
-  const rawModel = formatItAssetModelText(asset)
+  const rawConfig = formatItAssetLabelConfig(asset)
   const rawDept = cleanText(asset?.useDept || asset?.use_dept)
   const rawUser = cleanText(asset?.userName || asset?.user_name)
   const rawLocation = cleanText(asset?.location)
@@ -146,8 +179,8 @@ export function buildItAssetLabelRows(asset = {}) {
   const rows = [
     { key: 'assetName', label: '名称', value: fields.assetName },
   ]
-  if (rawModel) {
-    rows.push({ key: 'model', label: '型号', value: rawModel, multiline: true })
+  if (rawConfig) {
+    rows.push({ key: 'model', label: '型号', value: rawConfig, small: true })
   }
   if (rawDept) {
     rows.push({ key: 'useDept', label: '部门', value: rawDept })
@@ -197,6 +230,7 @@ export function buildItAssetPrintHtml(assets = [], options = {}) {
           const valClasses = ['v']
           if (row.multiline) valClasses.push('is-multiline')
           if (row.mono) valClasses.push('is-mono')
+          if (row.small) valClasses.push('is-small')
           return `<div class="info-row"><span class="k">${escapeItAssetHtml(row.label)}</span><span class="${valClasses.join(' ')}">${escapeItAssetHtml(row.value)}</span></div>`
         })
         .join('')
@@ -383,6 +417,10 @@ export function buildItAssetPrintHtml(assets = [], options = {}) {
     }
     .info-row .v.is-mono {
       font-family: Consolas, "Courier New", monospace;
+    }
+    .info-row .v.is-small {
+      font-size: 6pt;
+      letter-spacing: -0.015em;
     }
     .qr-col {
       min-width: 0;

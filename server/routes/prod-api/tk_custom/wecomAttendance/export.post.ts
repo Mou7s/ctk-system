@@ -4,22 +4,24 @@ import { getMysqlPool } from '../../../../utils/mysql'
 import { apiError, errorMessage } from '../../../../utils/response'
 import {
   calculateWecomAttendanceReport,
+  getDefaultAttendanceRange,
   type AttendanceScope,
 } from '../../../../utils/wecom-attendance-calc'
 import { sendWecomAttendanceExcel } from '../../../../utils/wecom-attendance-export'
 
 const PERMISSION = 'tk_custom:wecomAttendance:list'
+const MAX_RANGE_DAYS = 93
 
 function bodyText(value: unknown): string {
   return String(Array.isArray(value) ? value[0] ?? '' : value ?? '').trim()
 }
 
-function defaultRange(): { startDate: string; endDate: string } {
-  const now = new Date()
-  const y = now.getFullYear()
-  const m = String(now.getMonth() + 1).padStart(2, '0')
-  const d = String(now.getDate()).padStart(2, '0')
-  return { startDate: `${y}-${m}-01`, endDate: `${y}-${m}-${d}` }
+function daysBetweenInclusive(startDate: string, endDate: string): number {
+  const [sy, sm, sd] = startDate.split('-').map(Number)
+  const [ey, em, ed] = endDate.split('-').map(Number)
+  const startMs = Date.UTC(sy!, sm! - 1, sd!)
+  const endMs = Date.UTC(ey!, em! - 1, ed!)
+  return Math.floor((endMs - startMs) / 86_400_000) + 1
 }
 
 export default defineEventHandler(async (event) => {
@@ -31,7 +33,7 @@ export default defineEventHandler(async (event) => {
 
   try {
     const body = (await readBody<Record<string, unknown>>(event).catch(() => ({}))) || {}
-    const def = defaultRange()
+    const def = getDefaultAttendanceRange()
     const startDate = bodyText(body.startDate) || def.startDate
     const endDate = bodyText(body.endDate) || def.endDate
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
@@ -39,6 +41,9 @@ export default defineEventHandler(async (event) => {
     }
     if (startDate > endDate) {
       return apiError('开始日期不能晚于结束日期', 400)
+    }
+    if (daysBetweenInclusive(startDate, endDate) > MAX_RANGE_DAYS) {
+      return apiError(`单次导出区间不能超过 ${MAX_RANGE_DAYS} 天`, 400)
     }
     const rawScope = bodyText(body.scope) || 'all'
     const scope: AttendanceScope = ['all', 'workshop', 'office', 'guard'].includes(rawScope)

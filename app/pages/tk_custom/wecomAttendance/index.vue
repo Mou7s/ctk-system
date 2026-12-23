@@ -8,7 +8,16 @@
             自动整合考勤机打卡、企业微信审批与财务分组核算（时薪/计件双休加班、10分钟迟到早退分档、夜班8h补贴门槛）
           </p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-refresh-cw"
+            :loading="syncingArchive"
+            @click="openSyncModal"
+          >
+            同步归档
+          </UButton>
           <UButton color="success" icon="i-lucide-file-spreadsheet" :loading="exporting" @click="handleExport">
             导出财务考勤表（Excel）
           </UButton>
@@ -51,6 +60,9 @@
           <div class="flex items-center gap-2">
             <UButton color="primary" icon="i-lucide-search" :loading="loading" @click="loadReport">查询核算</UButton>
             <UButton color="neutral" variant="outline" @click="resetFilters">本月重置</UButton>
+            <span v-if="hasUnappliedFilters" class="text-xs text-amber-600 dark:text-amber-400">
+              筛选条件已变更，点击「查询核算」刷新列表
+            </span>
           </div>
         </div>
         <p class="mt-3 text-xs text-slate-400">
@@ -121,6 +133,16 @@
           <span v-if="meta.generatedAt" class="text-xs text-slate-400">
             统计区间：{{ meta.startDate }} ~ {{ meta.endDate }}
           </span>
+        </div>
+
+        <div
+          v-if="loadError"
+          class="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-800/80 dark:bg-rose-950/50 dark:text-rose-300"
+        >
+          <span>考勤核算查询失败：{{ loadError }}</span>
+          <UButton size="xs" color="error" variant="soft" icon="i-lucide-rotate-cw" :loading="loading" @click="loadReport">
+            重试
+          </UButton>
         </div>
 
         <div v-if="loading" class="px-4 py-16 text-center text-sm text-slate-400">
@@ -213,16 +235,29 @@
                   </span>
                   <span v-else class="text-slate-300">-</span>
                 </td>
-                <td class="border-b border-slate-100 px-3 py-2 text-xs dark:border-slate-800">
-                  <div v-if="row.personalLeaveHours > 0 || row.sickLeaveHours > 0" class="text-rose-600 dark:text-rose-400">
+                <td class="border-b border-slate-100 px-3 py-2 text-xs dark:border-slate-800" :title="row.leaveSummary || ''">
+                  <div v-if="row.personalLeaveHours > 0 || row.sickLeaveHours > 0 || otherUnpaidLeaveHours(row) > 0" class="text-rose-600 dark:text-rose-400">
                     <span v-if="row.personalLeaveHours > 0">事{{ row.personalLeaveHours }}h</span>
                     <span v-if="row.personalLeaveHours > 0 && row.sickLeaveHours > 0"> / </span>
                     <span v-if="row.sickLeaveHours > 0">病{{ row.sickLeaveHours }}h</span>
+                    <span v-if="(row.personalLeaveHours > 0 || row.sickLeaveHours > 0) && otherUnpaidLeaveHours(row) > 0"> / </span>
+                    <span v-if="otherUnpaidLeaveHours(row) > 0">其他无薪{{ otherUnpaidLeaveHours(row) }}h</span>
                   </div>
                   <div v-if="row.paidLeaveHours > 0" class="text-indigo-600 dark:text-indigo-400">
                     带薪{{ row.paidLeaveHours }}h
                   </div>
-                  <div v-if="!row.personalLeaveHours && !row.sickLeaveHours && !row.paidLeaveHours" class="text-slate-300">-</div>
+                  <div
+                    v-if="!row.personalLeaveHours && !row.sickLeaveHours && !otherUnpaidLeaveHours(row) && !row.paidLeaveHours && row.leaveSummary"
+                    class="max-w-[160px] truncate text-indigo-600 dark:text-indigo-400"
+                  >
+                    {{ row.leaveSummary }}
+                  </div>
+                  <div
+                    v-if="!row.personalLeaveHours && !row.sickLeaveHours && !otherUnpaidLeaveHours(row) && !row.paidLeaveHours && !row.leaveSummary"
+                    class="text-slate-300"
+                  >
+                    -
+                  </div>
                 </td>
                 <td class="border-b border-slate-100 px-3 py-2 text-center font-mono text-xs dark:border-slate-800">
                   <span :class="row.absentDays > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-slate-300'">{{ row.absentDays }}</span>
@@ -244,115 +279,164 @@
                 </td>
               </tr>
               <tr v-if="!employees.length">
-                <td colspan="13" class="px-4 py-12 text-center text-slate-400">暂无考勤数据</td>
+                <td colspan="13" class="px-4 py-12 text-center text-slate-400">
+                  {{ loadError ? '考勤核算加载失败，请点击上方「重试」按钮重新加载' : '暂无考勤数据' }}
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
 
         <!-- Tab 2: Daily Details -->
-        <div v-else-if="activeTab === 'daily'" class="overflow-x-auto">
-          <table class="w-full min-w-[1540px] border-collapse text-sm">
-            <thead class="bg-slate-50 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-              <tr>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">日期</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">工号</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">姓名</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">部门</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">财务分组</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">班别</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">当天打卡记录</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-right font-semibold dark:border-slate-800">正班(h)</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-right font-semibold dark:border-slate-800">平/周/节加(h)</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">迟到/早退(分)</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">夜班补贴</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">企微请假/补卡</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">状态</th>
-                <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(d, idx) in dailyDetails.slice(0, 500)"
-                :key="`${d.userid}-${d.date}-${idx}`"
-                class="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                @click="openDayDetail(d)"
+        <div v-else-if="activeTab === 'daily'">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-slate-800">
+            <div class="flex flex-wrap items-center gap-2">
+              <UInput
+                v-model="dailyKeyword"
+                placeholder="快速筛选姓名 / 工号 / 部门 / 日期"
+                icon="i-lucide-search"
+                size="xs"
+                class="w-60"
+              />
+              <UButton
+                size="xs"
+                :color="dailyFilterMode === 'all' ? 'primary' : 'neutral'"
+                :variant="dailyFilterMode === 'all' ? 'solid' : 'ghost'"
+                @click="dailyFilterMode = 'all'"
               >
-                <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs dark:border-slate-800">{{ d.date }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-500 dark:border-slate-800">{{ d.employeeCode || '-' }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 font-medium dark:border-slate-800">{{ d.name }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 text-xs text-slate-500 dark:border-slate-800">{{ d.dept }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.financeGroup || '-' }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.shiftType }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
-                  <div v-if="Array.isArray(d.allPunches) && d.allPunches.length" class="flex max-w-[360px] flex-wrap gap-1">
-                    <span
-                      v-for="(p, pIdx) in d.allPunches"
-                      :key="`${d.userid}-${d.date}-p-${pIdx}`"
-                      class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-tight"
-                      :class="punchChipClass(p)"
-                      :title="punchChipTitle(p)"
-                    >
-                      <template v-if="p.status === 'missing'">
-                        <span>{{ formatMissingChipLabel(p) }}</span>
-                      </template>
-                      <template v-else-if="p.status === 'normal'">
-                        <span class="font-medium">{{ p.time || '-' }}</span>
-                        <span v-if="p.schTime" class="text-[10px] opacity-70">{{ p.schTime }}{{ punchShortType(p.checkinType) }}</span>
-                      </template>
-                      <template v-else>
-                        <span class="font-medium">{{ p.time || p.schTime || '-' }}</span>
-                        <span class="text-[10px] font-sans">{{ p.label || '异常' }}</span>
-                      </template>
-                    </span>
-                  </div>
-                  <span v-else class="font-mono text-xs text-slate-600 dark:text-slate-300">{{ d.punchesText || '-' }}</span>
-                </td>
-                <td class="border-b border-slate-100 px-3 py-2 text-right font-mono dark:border-slate-800">{{ d.regularHours }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-blue-600 dark:border-slate-800 dark:text-blue-400">
-                  {{ d.weekdayOvertimeHours }} / {{ d.weekendOvertimeHours }} / {{ d.holidayOvertimeHours }}
-                </td>
-                <td class="border-b border-slate-100 px-3 py-2 text-center font-mono text-xs dark:border-slate-800">
-                  <span :class="d.lateMinutes > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-300'">{{ d.lateMinutes || 0 }}</span>
-                  <span class="mx-0.5 text-slate-300">/</span>
-                  <span :class="d.earlyMinutes > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-300'">{{ d.earlyMinutes || 0 }}</span>
-                </td>
-                <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">
-                  <span v-if="d.nightAllowance === 1" class="font-medium text-emerald-600 dark:text-emerald-400">{{ d.nightAllowanceNote }}</span>
-                  <span v-else-if="d.nightAllowanceNote" class="text-slate-400">{{ d.nightAllowanceNote }}</span>
-                  <span v-else class="text-slate-300">-</span>
-                </td>
-                <td class="border-b border-slate-100 px-3 py-2 text-xs text-indigo-600 dark:border-slate-800 dark:text-indigo-400">{{ d.leaveText || '-' }}</td>
-                <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <div class="flex flex-col items-center gap-1">
-                    <UBadge :color="dayStatusBadgeColor(d.status)" variant="subtle" size="xs">
-                      {{ d.status }}
-                    </UBadge>
-                    <span
-                      v-if="d.missingSlotsText"
-                      class="max-w-[160px] truncate rounded bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
-                      :title="d.missingSlotsText"
-                    >
-                      {{ d.missingSlotsText }}
-                    </span>
-                  </div>
-                </td>
-                <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
-                  <UButton size="xs" color="primary" variant="ghost" icon="i-lucide-eye" @click.stop="openDayDetail(d)">
-                    详情
-                  </UButton>
-                </td>
-              </tr>
-              <tr v-if="dailyDetails.length > 500">
-                <td colspan="14" class="px-4 py-3 text-center text-xs text-slate-400">
-                  页面仅预览前 500 条明细（共 {{ dailyDetails.length }} 条），请点击右上角「导出财务考勤表（Excel）」查看全部明细。
-                </td>
-              </tr>
-              <tr v-if="!dailyDetails.length">
-                <td colspan="14" class="px-4 py-12 text-center text-slate-400">暂无明细记录</td>
-              </tr>
-            </tbody>
-          </table>
+                全部明细（{{ dailyDetails.length }}）
+              </UButton>
+              <UButton
+                size="xs"
+                :color="dailyFilterMode === 'anomaly' ? 'warning' : 'neutral'"
+                :variant="dailyFilterMode === 'anomaly' ? 'solid' : 'ghost'"
+                @click="dailyFilterMode = 'anomaly'"
+              >
+                仅异常/漏卡（{{ dailyAnomalyCount }}）
+              </UButton>
+            </div>
+            <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>每页</span>
+              <USelect v-model="dailyPageSize" :items="dailyPageSizeItems" size="xs" class="w-24" />
+              <span>共 {{ filteredDailyDetails.length }} 条</span>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[1540px] border-collapse text-sm">
+              <thead class="bg-slate-50 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+                <tr>
+                  <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">日期</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">工号</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">姓名</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">部门</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">财务分组</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">班别</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">当天打卡记录</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-right font-semibold dark:border-slate-800">正班(h)</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-right font-semibold dark:border-slate-800">平/周/节加(h)</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">迟到/早退(分)</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">夜班补贴</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-left font-semibold dark:border-slate-800">企微请假/补卡</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">状态</th>
+                  <th class="border-b border-slate-200 px-3 py-3 text-center font-semibold dark:border-slate-800">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(d, idx) in pagedDailyDetails"
+                  :key="`${d.userid}-${d.date}-${idx}`"
+                  class="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                  @click="openDayDetail(d)"
+                >
+                  <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs dark:border-slate-800">{{ d.date }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-500 dark:border-slate-800">{{ d.employeeCode || '-' }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 font-medium dark:border-slate-800">{{ d.name }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-xs text-slate-500 dark:border-slate-800">{{ d.dept }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.financeGroup || '-' }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">{{ d.shiftType }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+                    <div v-if="Array.isArray(d.allPunches) && d.allPunches.length" class="flex max-w-[360px] flex-wrap gap-1">
+                      <span
+                        v-for="(p, pIdx) in d.allPunches"
+                        :key="`${d.userid}-${d.date}-p-${pIdx}`"
+                        class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-tight"
+                        :class="punchChipClass(p)"
+                        :title="punchChipTitle(p)"
+                      >
+                        <template v-if="p.status === 'missing'">
+                          <span>{{ formatMissingChipLabel(p) }}</span>
+                        </template>
+                        <template v-else-if="p.status === 'normal'">
+                          <span class="font-medium">{{ p.time || '-' }}</span>
+                          <span v-if="p.schTime" class="text-[10px] opacity-70">{{ p.schTime }}{{ punchShortType(p.checkinType) }}</span>
+                        </template>
+                        <template v-else>
+                          <span class="font-medium">{{ p.time || p.schTime || '-' }}</span>
+                          <span class="text-[10px] font-sans">{{ p.label || '异常' }}</span>
+                        </template>
+                      </span>
+                    </div>
+                    <span v-else class="font-mono text-xs text-slate-600 dark:text-slate-300">{{ d.punchesText || '-' }}</span>
+                  </td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-right font-mono dark:border-slate-800">{{ d.regularHours }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-right font-mono text-xs text-blue-600 dark:border-slate-800 dark:text-blue-400">
+                    {{ d.weekdayOvertimeHours }} / {{ d.weekendOvertimeHours }} / {{ d.holidayOvertimeHours }}
+                  </td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-center font-mono text-xs dark:border-slate-800">
+                    <span :class="d.lateMinutes > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-300'">{{ d.lateMinutes || 0 }}</span>
+                    <span class="mx-0.5 text-slate-300">/</span>
+                    <span :class="d.earlyMinutes > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-300'">{{ d.earlyMinutes || 0 }}</span>
+                  </td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-center text-xs dark:border-slate-800">
+                    <span v-if="d.nightAllowance === 1" class="font-medium text-emerald-600 dark:text-emerald-400">{{ d.nightAllowanceNote }}</span>
+                    <span v-else-if="d.nightAllowanceNote" class="text-slate-400">{{ d.nightAllowanceNote }}</span>
+                    <span v-else class="text-slate-300">-</span>
+                  </td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-xs text-indigo-600 dark:border-slate-800 dark:text-indigo-400">{{ d.leaveText || '-' }}</td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
+                    <div class="flex flex-col items-center gap-1">
+                      <UBadge :color="dayStatusBadgeColor(d.status)" variant="subtle" size="xs">
+                        {{ d.status }}
+                      </UBadge>
+                      <span
+                        v-if="d.missingSlotsText"
+                        class="max-w-[160px] truncate rounded bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                        :title="d.missingSlotsText"
+                      >
+                        {{ d.missingSlotsText }}
+                      </span>
+                    </div>
+                  </td>
+                  <td class="border-b border-slate-100 px-3 py-2 text-center dark:border-slate-800">
+                    <UButton size="xs" color="primary" variant="ghost" icon="i-lucide-eye" @click.stop="openDayDetail(d)">
+                      详情
+                    </UButton>
+                  </td>
+                </tr>
+                <tr v-if="!pagedDailyDetails.length">
+                  <td colspan="14" class="px-4 py-12 text-center text-slate-400">
+                    {{ loadError ? '考勤核算加载失败，请点击上方「重试」按钮重新加载' : (dailyDetails.length ? '当前筛选条件下无匹配明细' : '暂无明细记录') }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div
+            v-if="filteredDailyDetails.length > dailyPageSize"
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400"
+          >
+            <span>
+              当前显示第 {{ dailyPageRangeText }} 条，共 {{ filteredDailyDetails.length }} 条
+            </span>
+            <UPagination
+              v-model:page="dailyPage"
+              :total="filteredDailyDetails.length"
+              :items-per-page="dailyPageSize"
+              size="sm"
+            />
+          </div>
         </div>
 
         <!-- Tab 3: Anomalies -->
@@ -693,7 +777,7 @@
           </div>
 
           <UFormField label="员工工号">
-            <UInput v-model="editProfile.employeeCode" placeholder="例如：003911" class="w-full font-mono" />
+            <UInput v-model="editProfile.employeeCode" maxlength="32" placeholder="例如：003911" class="w-full font-mono" />
           </UFormField>
 
           <UFormField label="财务分组">
@@ -710,7 +794,7 @@
           </UFormField>
 
           <UFormField label="备注">
-            <UInput v-model="editProfile.remark" placeholder="可选，记录分组调整说明" class="w-full" />
+            <UInput v-model="editProfile.remark" maxlength="255" placeholder="可选，记录分组调整说明" class="w-full" />
           </UFormField>
         </div>
       </template>
@@ -721,25 +805,103 @@
         </div>
       </template>
     </UModal>
+
+    <!-- Archive Sync Confirmation Modal -->
+    <UModal v-model:open="syncModalOpen" title="同步企业微信考勤归档" :ui="{ content: 'sm:max-w-md' }">
+      <template #body>
+        <div class="space-y-3 text-sm text-slate-600 dark:text-slate-300">
+          <p>
+            将从企业微信拉取以下日期区间的打卡流水与日报并幂等写入归档表（单次最多支持 93 天）：
+          </p>
+          <div class="rounded-lg bg-slate-50 px-3 py-2 font-mono text-xs text-slate-800 dark:bg-slate-800/70 dark:text-slate-200">
+            {{ filters.startDate }} ~ {{ filters.endDate }}
+          </div>
+          <p class="text-xs text-slate-400">
+            同步完成后将自动重新核算当前报表。归档用于保留离职人员考勤记录及补刷延迟审批。
+          </p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex w-full justify-end gap-2">
+          <UButton variant="outline" :disabled="syncingArchive" @click="syncModalOpen = false">取消</UButton>
+          <UButton color="primary" :loading="syncingArchive" @click="handleArchiveSync">开始同步</UButton>
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>
 
 <script setup>
-import request, { download } from '@/utils/request'
+import {
+  exportWecomAttendanceReport,
+  getWecomAttendanceReport,
+  syncWecomAttendanceArchive,
+  updateWecomAttendanceProfile,
+} from '@/api/tk_custom/wecomAttendance'
 
-function defaultMonthRange() {
-  const now = new Date()
-  const y = now.getFullYear()
-  const m = String(now.getMonth() + 1).padStart(2, '0')
-  const d = String(now.getDate()).padStart(2, '0')
-  return { startDate: `${y}-${m}-01`, endDate: `${y}-${m}-${d}` }
+function defaultMonthRange(now = new Date()) {
+  let y = now.getFullYear()
+  let m = now.getMonth() + 1
+  let d = now.getDate()
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now)
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]))
+    if (map.year && map.month && map.day) {
+      y = Number(map.year)
+      m = Number(map.month)
+      d = Number(map.day)
+    }
+  } catch {
+    // Fallback to local clock when Intl timeZone is unavailable
+  }
+  const mm = String(m).padStart(2, '0')
+  const endDay = d > 1 ? d - 1 : 1
+  const dd = String(endDay).padStart(2, '0')
+  return { startDate: `${y}-${mm}-01`, endDate: `${y}-${mm}-${dd}` }
+}
+
+function createEmptySummary() {
+  return {
+    employeeCount: 0,
+    workshopCount: 0,
+    officeCount: 0,
+    totalRegularHours: 0,
+    totalWeekdayOvertimeHours: 0,
+    totalWeekendOvertimeHours: 0,
+    totalHolidayOvertimeHours: 0,
+    totalOvertimeHours: 0,
+    totalNightAllowanceCount: 0,
+    totalNightAllowanceMissCount: 0,
+    totalLeaveCount: 0,
+    totalBukaCount: 0,
+    totalAbsentDays: 0,
+    totalAnomalyDays: 0,
+  }
+}
+
+function sanitizeProfileRemark(text) {
+  if (!text || typeof text !== 'string') return ''
+  return text
+    .split(/[；;]+/)
+    .map((part) => part.trim())
+    .filter((part) => part && part !== '离职归档' && !part.startsWith('【预警】'))
+    .join('；')
 }
 
 const FINANCE_GROUPS = ['时薪', '计件', '月薪', '月薪加班', '月薪11小时', '月薪9.5小时', '保安']
+const NORMAL_DAY_STATUSES = new Set(['正常', '请假', '免打卡', '双休(自动)'])
 
 const toast = useToast()
 const loading = ref(false)
+const loadError = ref('')
 const exporting = ref(false)
+const syncingArchive = ref(false)
+const syncModalOpen = ref(false)
 const savingProfile = ref(false)
 const profileModalOpen = ref(false)
 const detailModalOpen = ref(false)
@@ -750,6 +912,18 @@ const selectedDayDate = ref('')
 const detailDaysFilter = ref('all')
 const activeTab = ref('summary')
 
+const dailyKeyword = ref('')
+const dailyFilterMode = ref('all')
+const dailyPage = ref(1)
+const dailyPageSize = ref(100)
+const dailyPageSizeItems = [
+  { label: '50 条', value: 50 },
+  { label: '100 条', value: 100 },
+  { label: '200 条', value: 200 },
+]
+
+let reportRequestSeq = 0
+
 const filters = reactive({
   ...defaultMonthRange(),
   scope: 'all',
@@ -758,12 +932,25 @@ const filters = reactive({
   swapWeekend: true,
 })
 
-const scopeItems = [
-  { label: '全厂（255人）', value: 'all' },
+const lastQueriedFilters = ref(null)
+
+const meta = ref({ startDate: '', endDate: '', scope: 'all', generatedAt: '' })
+const summary = ref(createEmptySummary())
+const employees = ref([])
+const dailyDetails = ref([])
+const anomalies = ref([])
+
+const scopeItems = computed(() => [
+  {
+    label: meta.value?.scope === 'all' && summary.value.employeeCount > 0
+      ? `全厂（${summary.value.employeeCount}人）`
+      : '全厂',
+    value: 'all',
+  },
   { label: '车间工时制（32+33）', value: 'workshop' },
   { label: '办公室/固定班（22-30）', value: 'office' },
   { label: '保安（31）', value: 'guard' },
-]
+])
 
 const financeGroupFilterItems = [
   { label: '全部财务分组', value: 'all' },
@@ -785,26 +972,30 @@ const dateRange = computed({
   },
 })
 
-const meta = ref({ startDate: '', endDate: '', generatedAt: '' })
-const summary = ref({
-  employeeCount: 0,
-  workshopCount: 0,
-  officeCount: 0,
-  totalRegularHours: 0,
-  totalWeekdayOvertimeHours: 0,
-  totalWeekendOvertimeHours: 0,
-  totalHolidayOvertimeHours: 0,
-  totalOvertimeHours: 0,
-  totalNightAllowanceCount: 0,
-  totalNightAllowanceMissCount: 0,
-  totalLeaveCount: 0,
-  totalBukaCount: 0,
-  totalAbsentDays: 0,
-  totalAnomalyDays: 0,
+function buildQueryParams() {
+  return {
+    startDate: filters.startDate,
+    endDate: filters.endDate,
+    scope: filters.scope,
+    financeGroup: filters.financeGroup === 'all' ? '' : filters.financeGroup,
+    keyword: filters.keyword,
+    swapWeekend: filters.swapWeekend ? '1' : '0',
+  }
+}
+
+const hasUnappliedFilters = computed(() => {
+  const prev = lastQueriedFilters.value
+  if (!prev) return false
+  const cur = buildQueryParams()
+  return (
+    prev.startDate !== cur.startDate
+    || prev.endDate !== cur.endDate
+    || prev.scope !== cur.scope
+    || prev.financeGroup !== cur.financeGroup
+    || prev.keyword !== cur.keyword
+    || prev.swapWeekend !== cur.swapWeekend
+  )
 })
-const employees = ref([])
-const dailyDetails = ref([])
-const anomalies = ref([])
 
 const editProfile = reactive({
   userid: '',
@@ -824,8 +1015,9 @@ function financeGroupBadgeColor(fg) {
 }
 
 function dayStatusBadgeColor(status) {
-  if (status === '正常') return 'success'
+  if (status === '正常' || status === '免打卡') return 'success'
   if (status === '请假') return 'info'
+  if (status === '双休(自动)') return 'neutral'
   if (typeof status === 'string' && (status.includes('缺卡') || status.includes('旷工'))) return 'error'
   return 'warning'
 }
@@ -900,8 +1092,56 @@ function splitMissingSlots(text) {
 
 function isAnomalyDayRow(row) {
   if (!row) return false
-  return Boolean(row.missingSlotsText) || (row.status && row.status !== '正常' && row.status !== '请假')
+  return Boolean(row.missingSlotsText) || (Boolean(row.status) && !NORMAL_DAY_STATUSES.has(row.status))
 }
+
+function otherUnpaidLeaveHours(row) {
+  const unpaid = Number(row?.unpaidLeaveHours || 0)
+  const personal = Number(row?.personalLeaveHours || 0)
+  const sick = Number(row?.sickLeaveHours || 0)
+  const diff = Math.round((unpaid - personal - sick) * 100) / 100
+  return diff > 0 ? diff : 0
+}
+
+const dailyAnomalyCount = computed(() => {
+  return dailyDetails.value.filter(isAnomalyDayRow).length
+})
+
+const filteredDailyDetails = computed(() => {
+  const kw = dailyKeyword.value.trim().toLowerCase()
+  return dailyDetails.value.filter((d) => {
+    if (dailyFilterMode.value === 'anomaly' && !isAnomalyDayRow(d)) {
+      return false
+    }
+    if (!kw) return true
+    return (
+      String(d.name || '').toLowerCase().includes(kw)
+      || String(d.employeeCode || '').toLowerCase().includes(kw)
+      || String(d.dept || '').toLowerCase().includes(kw)
+      || String(d.date || '').toLowerCase().includes(kw)
+      || String(d.shiftType || '').toLowerCase().includes(kw)
+    )
+  })
+})
+
+const pagedDailyDetails = computed(() => {
+  const size = Number(dailyPageSize.value) || 100
+  const start = (dailyPage.value - 1) * size
+  return filteredDailyDetails.value.slice(start, start + size)
+})
+
+const dailyPageRangeText = computed(() => {
+  const total = filteredDailyDetails.value.length
+  if (!total) return '0 - 0'
+  const size = Number(dailyPageSize.value) || 100
+  const start = (dailyPage.value - 1) * size + 1
+  const end = Math.min(total, start + size - 1)
+  return `${start} - ${end}`
+})
+
+watch([dailyKeyword, dailyFilterMode, dailyPageSize], () => {
+  dailyPage.value = 1
+})
 
 const detailEmployeeSummaryRow = computed(() => {
   if (!detailUserId.value) return null
@@ -964,10 +1204,13 @@ function openEmployeeDetail(empRow) {
   if (!empRow?.userid) return
   detailUserId.value = empRow.userid
   detailFallbackEmployee.value = empRow
-  detailFallbackDay.value = null
   const empDays = dailyDetails.value.filter((d) => d.userid === empRow.userid)
+  const empFallbackAnomaly = empDays.length
+    ? null
+    : (anomalies.value.find((d) => d.userid === empRow.userid) || null)
+  detailFallbackDay.value = empFallbackAnomaly
   const firstAnomaly = empDays.find(isAnomalyDayRow)
-  selectedDayDate.value = firstAnomaly?.date || empDays[0]?.date || ''
+  selectedDayDate.value = firstAnomaly?.date || empDays[0]?.date || empFallbackAnomaly?.date || ''
   detailDaysFilter.value = firstAnomaly ? 'anomaly' : 'all'
   detailModalOpen.value = true
 }
@@ -984,9 +1227,16 @@ function openEditProfile(row) {
   editProfile.employeeName = row.name
   editProfile.groupName = row.groupName
   editProfile.employeeCode = row.employeeCode || ''
-  editProfile.financeGroup = FINANCE_GROUPS.includes(row.financeGroup) ? row.financeGroup : '__auto__'
+  if (typeof row.rawFinanceGroup === 'string') {
+    const rawFg = row.rawFinanceGroup.trim()
+    editProfile.financeGroup = rawFg && FINANCE_GROUPS.includes(rawFg) ? rawFg : '__auto__'
+  } else {
+    editProfile.financeGroup = FINANCE_GROUPS.includes(row.financeGroup) ? row.financeGroup : '__auto__'
+  }
   editProfile.isExempt = Boolean(row.isExempt)
-  editProfile.remark = row.profileRemark || ''
+  editProfile.remark = typeof row.rawProfileRemark === 'string'
+    ? row.rawProfileRemark
+    : sanitizeProfileRemark(row.profileRemark)
   profileModalOpen.value = true
 }
 
@@ -994,17 +1244,13 @@ async function saveProfile() {
   if (savingProfile.value || !editProfile.userid) return
   savingProfile.value = true
   try {
-    const res = await request({
-      url: '/tk_custom/wecomAttendance/profile',
-      method: 'put',
-      data: {
-        userid: editProfile.userid,
-        employeeCode: editProfile.employeeCode,
-        employeeName: editProfile.employeeName,
-        financeGroup: editProfile.financeGroup === '__auto__' ? '' : editProfile.financeGroup,
-        isExempt: Boolean(editProfile.isExempt),
-        remark: editProfile.remark,
-      },
+    const res = await updateWecomAttendanceProfile({
+      userid: editProfile.userid,
+      employeeCode: editProfile.employeeCode,
+      employeeName: editProfile.employeeName,
+      financeGroup: editProfile.financeGroup === '__auto__' ? '' : editProfile.financeGroup,
+      isExempt: Boolean(editProfile.isExempt),
+      remark: editProfile.remark,
     })
     if (res?.code !== 200) {
       throw new Error(res?.msg || '保存员工财务档案失败')
@@ -1019,34 +1265,63 @@ async function saveProfile() {
   }
 }
 
-async function loadReport() {
-  if (loading.value) return
-  loading.value = true
+function openSyncModal() {
+  syncModalOpen.value = true
+}
+
+async function handleArchiveSync() {
+  if (syncingArchive.value) return
+  syncingArchive.value = true
   try {
-    const res = await request({
-      url: '/tk_custom/wecomAttendance/report',
-      method: 'get',
-      params: {
-        startDate: filters.startDate,
-        endDate: filters.endDate,
-        scope: filters.scope,
-        financeGroup: filters.financeGroup === 'all' ? '' : filters.financeGroup,
-        keyword: filters.keyword,
-        swapWeekend: filters.swapWeekend ? '1' : '0',
-      },
+    const res = await syncWecomAttendanceArchive({
+      startDate: filters.startDate,
+      endDate: filters.endDate,
     })
+    if (res?.code !== 200) {
+      throw new Error(res?.msg || '企微考勤归档同步失败')
+    }
+    syncModalOpen.value = false
+    const punchCount = res?.punchRows ?? res?.data?.punchRows
+    const dailyCount = res?.dailyRows ?? res?.data?.dailyRows
+    const detailText = (punchCount !== undefined || dailyCount !== undefined)
+      ? `（日报 ${dailyCount ?? 0} 条，打卡 ${punchCount ?? 0} 条）`
+      : ''
+    toast.add({ title: `企微考勤归档同步完成${detailText}，正在重新核算`, color: 'success' })
+    await loadReport()
+  } catch (error) {
+    toast.add({ title: error?.message || '企微考勤归档同步失败', color: 'error' })
+  } finally {
+    syncingArchive.value = false
+  }
+}
+
+async function loadReport() {
+  const seq = ++reportRequestSeq
+  loading.value = true
+  loadError.value = ''
+  const queryParams = buildQueryParams()
+  try {
+    const res = await getWecomAttendanceReport(queryParams)
+    if (seq !== reportRequestSeq) return
     if (res?.code !== 200 || !res?.data) {
       throw new Error(res?.msg || '查询考勤核算失败')
     }
     meta.value = res.data.meta || {}
-    summary.value = res.data.summary || summary.value
+    summary.value = res.data.summary || createEmptySummary()
     employees.value = res.data.employees || []
     dailyDetails.value = res.data.dailyDetails || []
     anomalies.value = res.data.anomalies || []
+    lastQueriedFilters.value = { ...queryParams }
+    dailyPage.value = 1
   } catch (error) {
-    toast.add({ title: error?.message || '查询考勤核算失败', color: 'error' })
+    if (seq !== reportRequestSeq) return
+    const msg = error?.message || '查询考勤核算失败'
+    loadError.value = msg
+    toast.add({ title: msg, color: 'error' })
   } finally {
-    loading.value = false
+    if (seq === reportRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -1064,9 +1339,14 @@ async function handleExport() {
   if (exporting.value) return
   exporting.value = true
   try {
+    if (hasUnappliedFilters.value) {
+      toast.add({
+        title: `当前筛选条件尚未重新查询，将按当前条件（${filters.startDate} ~ ${filters.endDate}）导出`,
+        color: 'info',
+      })
+    }
     const scopeLabel = filters.scope === 'workshop' ? '车间' : filters.scope === 'office' ? '办公室' : filters.scope === 'guard' ? '保安' : '全厂'
-    await download(
-      'tk_custom/wecomAttendance/export',
+    await exportWecomAttendanceReport(
       {
         startDate: filters.startDate,
         endDate: filters.endDate,

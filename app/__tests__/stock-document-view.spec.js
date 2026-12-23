@@ -18,9 +18,11 @@ describe("stock document list wording", () => {
     expect(truncatedBadgeText(true)).toContain(`超过 ${STOCK_DOCUMENT_ROW_CAP.toLocaleString("zh-CN")} 行`);
   });
 
-  it("names the monthly matrix file after the begin date month", () => {
+  it("names the matrix file by month for same-month ranges and by date range for cross-month ranges", () => {
     expect(matrixExportFileName("2026-09-01")).toBe("成品入库明细表_202609.xlsx");
     expect(matrixExportFileName("2026-09-01", "成品出库明细表")).toBe("成品出库明细表_202609.xlsx");
+    expect(matrixExportFileName("2026-09-01", "成品入库明细表", "2026-09-30")).toBe("成品入库明细表_202609.xlsx");
+    expect(matrixExportFileName("2026-11-30", "成品入库明细表", "2026-12-06")).toBe("成品入库明细表_20261130_20261206.xlsx");
   });
 
   it("falls back to the current month when the range is cleared", () => {

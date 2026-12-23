@@ -2,7 +2,7 @@ import { getMysqlPool } from '../utils/mysql'
 import { skipHeavySchedulerInDev } from '../utils/nitro-jobs/dev-guard'
 import { errorMessage } from '../utils/response'
 import {
-  getShanghaiYesterdayAndToday,
+  getShanghaiRecentArchiveRange,
   syncWecomAttendanceArchive,
 } from '../utils/wecom-attendance-archive'
 
@@ -16,11 +16,18 @@ type SchedulerGlobal = typeof globalThis & {
   __ctkWecomAttendanceArchiveScheduler?: SchedulerState
 }
 
-const DEFAULT_ARCHIVE_HOUR_SHANGHAI = 2
-const DEFAULT_ARCHIVE_MINUTE_SHANGHAI = 15
+const DEFAULT_ARCHIVE_HOUR_SHANGHAI = 10
+const DEFAULT_ARCHIVE_MINUTE_SHANGHAI = 0
+const DEFAULT_LOOKBACK_DAYS = 5
+const MAX_RETRY_ATTEMPTS = 3
+const RETRY_DELAYS_MS = [5_000, 15_000]
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 const MIN_INTERVAL_MS = 10 * 60 * 1000
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 function parseClampedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
   const parsed = Number(raw)
@@ -60,17 +67,37 @@ export default defineNitroPlugin((nitroApp) => {
   const state: SchedulerState = { running: false }
   globalState.__ctkWecomAttendanceArchiveScheduler = state
 
+  const lookbackDays = parseClampedInt(
+    process.env.NUXT_WECOM_ATTENDANCE_ARCHIVE_LOOKBACK_DAYS,
+    DEFAULT_LOOKBACK_DAYS,
+    1,
+    30,
+  )
+
   const runOnce = async () => {
     if (state.running) return
     state.running = true
     try {
-      const range = getShanghaiYesterdayAndToday()
-      const summary = await syncWecomAttendanceArchive(getMysqlPool(), range)
-      console.info(
-        `[WecomAttendanceArchive] completed: range=${summary.startDate}~${summary.endDate}, users=${summary.targetUserCount}, daily=${summary.dailySyncedCount}, punches=${summary.punchSyncedCount}`,
-      )
-    } catch (error) {
-      console.error('[WecomAttendanceArchive] failed:', errorMessage(error, '企微考勤每日归档失败'))
+      const range = getShanghaiRecentArchiveRange(lookbackDays)
+      for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
+        try {
+          const summary = await syncWecomAttendanceArchive(getMysqlPool(), range)
+          console.info(
+            `[WecomAttendanceArchive] completed (attempt ${attempt}/${MAX_RETRY_ATTEMPTS}): range=${summary.startDate}~${summary.endDate}, users=${summary.targetUserCount}, daily=${summary.dailySyncedCount}, punches=${summary.punchSyncedCount}`,
+          )
+          return
+        } catch (error) {
+          const msg = errorMessage(error, '企微考勤每日归档失败')
+          console.error(
+            `[WecomAttendanceArchive] attempt ${attempt}/${MAX_RETRY_ATTEMPTS} failed (range=${range.startDate}~${range.endDate}):`,
+            msg,
+          )
+          if (attempt < MAX_RETRY_ATTEMPTS) {
+            const delay = RETRY_DELAYS_MS[attempt - 1] ?? 15_000
+            await sleep(delay)
+          }
+        }
+      }
     } finally {
       state.running = false
     }
@@ -104,6 +131,15 @@ export default defineNitroPlugin((nitroApp) => {
 
     const scheduleNext = () => {
       const delayMs = msUntilNextShanghaiTime(targetHour, targetMinute)
+      const hh = String(targetHour).padStart(2, '0')
+      const mm = String(targetMinute).padStart(2, '0')
+      const nextAt = new Date(Date.now() + delayMs + SHANGHAI_OFFSET_MS)
+        .toISOString()
+        .replace('T', ' ')
+        .slice(0, 19)
+      console.info(
+        `[WecomAttendanceArchive] scheduled daily at ${hh}:${mm} Asia/Shanghai (lookback=${lookbackDays}d, next=${nextAt} +08:00)`,
+      )
       state.nextTimer = setTimeout(() => {
         void runOnce().finally(() => {
           if (globalState.__ctkWecomAttendanceArchiveScheduler === state) {

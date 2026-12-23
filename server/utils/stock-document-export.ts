@@ -9,6 +9,7 @@ import { buildDocumentFilter } from './stock-document'
 const FORM_ID = 'PRD_INSTOCK'
 const BATCH_SIZE = 1_000
 const MAX_ROWS = 20_000
+const MAX_RANGE_DAYS = 93
 const EXPORT_FIELDS = [
   'FDate',
   'FMaterialId.FNumber',
@@ -93,7 +94,19 @@ function lastDayOfMonth(yearMonth: string): string {
   return date.toISOString().slice(0, 10)
 }
 
-function resolveDateRange(query: Query): { targetMonth: string; startDate: string; endDate: string } {
+function inclusiveDayCount(startDate: string, endDate: string): number {
+  const start = Date.parse(`${startDate}T00:00:00Z`)
+  const end = Date.parse(`${endDate}T00:00:00Z`)
+  return Math.floor((end - start) / 86_400_000) + 1
+}
+
+function resolveDateRange(query: Query): {
+  targetMonth: string
+  startDate: string
+  endDate: string
+  isSingleMonth: boolean
+  isCrossYear: boolean
+} {
   const rawYearMonth = text(query.yearMonth)
   const rawBeginDate = text(query.beginDate)
   const rawEndDate = text(query.endDate)
@@ -103,21 +116,24 @@ function resolveDateRange(query: Query): { targetMonth: string; startDate: strin
     if (!/^\d{4}-\d{2}$/.test(rawYearMonth)) {
       throw new ProductionReceiptExportInputError('月份格式不正确')
     }
-    const [year, month] = rawYearMonth.split('-').map(Number)
+    const [, month] = rawYearMonth.split('-').map(Number)
     if (month < 1 || month > 12) throw new ProductionReceiptExportInputError('月份格式不正确')
     targetMonth = rawYearMonth
   } else if (rawBeginDate) {
     targetMonth = parseDate(rawBeginDate, '开始日期').slice(0, 7)
+  } else if (rawEndDate) {
+    targetMonth = parseDate(rawEndDate, '结束日期').slice(0, 7)
   }
 
   const startDate = rawBeginDate ? parseDate(rawBeginDate, '开始日期') : `${targetMonth}-01`
   const endDate = rawEndDate ? parseDate(rawEndDate, '结束日期') : lastDayOfMonth(targetMonth)
   if (endDate < startDate) throw new ProductionReceiptExportInputError('结束日期不能早于开始日期')
-  // 矩阵表的标题与 Sheet 名只写一个月，跨月区间必须显式拒绝，避免标题与内容不符
-  if (startDate.slice(0, 7) !== endDate.slice(0, 7)) {
-    throw new ProductionReceiptExportInputError('月度入库明细表按月导出，请选择同一月份内的日期范围')
+  if (inclusiveDayCount(startDate, endDate) > MAX_RANGE_DAYS) {
+    throw new ProductionReceiptExportInputError(`单次导出日期跨度不能超过 ${MAX_RANGE_DAYS} 天，请缩小日期范围或分批导出`)
   }
-  return { targetMonth: startDate.slice(0, 7), startDate, endDate }
+  const isSingleMonth = startDate.slice(0, 7) === endDate.slice(0, 7)
+  const isCrossYear = startDate.slice(0, 4) !== endDate.slice(0, 4)
+  return { targetMonth: startDate.slice(0, 7), startDate, endDate, isSingleMonth, isCrossYear }
 }
 
 function validateRows(rows: unknown[]): unknown[][] {
@@ -163,6 +179,19 @@ async function queryExportRows(query: Query, startDate: string, endDate: string)
     if (validated.length < limit) break
     startRow += validated.length
   }
+  if (rows.length >= MAX_ROWS) {
+    const overflowProbe = await executeBillQuery({
+      formId: FORM_ID,
+      fieldKeys: EXPORT_FIELDS,
+      filterString,
+      orderString: 'FDate ASC,FMaterialId.FNumber ASC,FEntity_FSeq ASC',
+      startRow,
+      limit: 1,
+    })
+    if (Array.isArray(overflowProbe) && overflowProbe.length > 0) {
+      throw new ProductionReceiptExportInputError(`所选日期范围内明细超过 ${MAX_ROWS.toLocaleString('zh-CN')} 行，请缩小日期范围后导出`)
+    }
+  }
   return rows
 }
 
@@ -192,7 +221,20 @@ function classifyChipType(specification: string, materialName: string): string {
   return '-'
 }
 
-function buildMatrix(rawRows: unknown[][], startDate: string, endDate: string, targetMonth: string): Buffer {
+function formatMatrixDateCell(date: string, isCrossYear: boolean): string {
+  const month = Number(date.slice(5, 7))
+  const day = Number(date.slice(8, 10))
+  return isCrossYear ? `${date.slice(2, 4)}-${month}-${day}` : `${month}-${day}`
+}
+
+function buildMatrix(
+  rawRows: unknown[][],
+  startDate: string,
+  endDate: string,
+  targetMonth: string,
+  isSingleMonth: boolean,
+  isCrossYear: boolean,
+): Buffer {
   const dateModelQty = new Map<string, Map<string, number>>()
   const materialMap = new Map<string, Material>()
 
@@ -273,7 +315,11 @@ function buildMatrix(rawRows: unknown[][], startDate: string, endDate: string, t
     Array.from({ length: columnCount }, () => ''),
   ]
   const merges: Merge[] = [{ s: { r: 1, c: 0 }, e: { r: 3, c: 0 } }]
-  rows[0][0] = targetMonth.replace('-', '/')
+  rows[0][0] = isSingleMonth
+    ? targetMonth.replace('-', '/')
+    : isCrossYear
+      ? `${startDate.slice(2)}~${endDate.slice(2)}`
+      : `${startDate.slice(5)}~${endDate.slice(5)}`
   rows[1][0] = '日期'
 
   for (let column = 1; column < columnCount; column += 1) {
@@ -295,7 +341,9 @@ function buildMatrix(rawRows: unknown[][], startDate: string, endDate: string, t
   for (const category of CATEGORIES) {
     const range = categoryRanges.get(category.name)
     if (!range) continue
-    rows[0][range.start] = `${targetMonth.slice(0, 4)}年（${Number(targetMonth.slice(5))}月）${category.name}入库明细`
+    rows[0][range.start] = isSingleMonth
+      ? `${targetMonth.slice(0, 4)}年（${Number(targetMonth.slice(5))}月）${category.name}入库明细`
+      : `${startDate}至${endDate} ${category.name}入库明细`
     rows[1][range.start] = category.name
     rows[1][range.subtotal] = '每日小计'
     rows[2][range.subtotal] = '小计'
@@ -314,7 +362,7 @@ function buildMatrix(rawRows: unknown[][], startDate: string, endDate: string, t
     const subtotalValues = new Map<number, number>()
     for (let column = 0; column < columnCount; column += 1) {
       const type = columnTypes[column]
-      if (type === 'DATE') row[column] = `${Number(date.slice(5, 7))}-${Number(date.slice(8, 10))}`
+      if (type === 'DATE') row[column] = formatMatrixDateCell(date, isCrossYear)
       else if (type === 'DATA') {
         const quantity = Math.max(0, dayMap.get(columnMaterials[column]?.modelKey || '') || 0)
         row[column] = quantity > 0 ? quantity : ''
@@ -342,7 +390,7 @@ function buildMatrix(rawRows: unknown[][], startDate: string, endDate: string, t
   const firstDataRow = 5
   const lastDataRow = rows.length - 0
   const totalRow = Array.from({ length: columnCount }, () => '')
-  totalRow[0] = '月度合计'
+  totalRow[0] = isSingleMonth ? '月度合计' : '区间合计'
   for (let column = 1; column < columnCount; column += 1) {
     if (columnTypes[column] === 'DATE') totalRow[column] = '合计'
     else {
@@ -360,11 +408,14 @@ function buildMatrix(rawRows: unknown[][], startDate: string, endDate: string, t
   }
   sheet['!merges'] = merges
   sheet['!cols'] = columnTypes.map((type) => ({
-    wch: type === 'DATE' ? 8 : type === 'DATA' ? 12 : 14,
+    wch: type === 'DATE' ? (isCrossYear ? 11 : 8) : type === 'DATA' ? 12 : 14,
   }))
 
   const workbook = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(workbook, sheet, `${targetMonth.slice(0, 4)}年${targetMonth.slice(5)}月`)
+  const sheetName = isSingleMonth
+    ? `${targetMonth.slice(0, 4)}年${targetMonth.slice(5)}月`
+    : `${startDate.replaceAll('-', '')}-${endDate.replaceAll('-', '')}`
+  XLSX.utils.book_append_sheet(workbook, sheet, sheetName)
   const workbookBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' }) as Buffer
   return styleMatrixWorkbook(workbookBuffer, columnTypes, totalRowNumber + 1)
 }
@@ -510,10 +561,12 @@ export async function exportProductionReceiptMatrix(event: H3Event) {
 
   try {
     const query = getQuery(event) as Query
-    const { targetMonth, startDate, endDate } = resolveDateRange(query)
+    const { targetMonth, startDate, endDate, isSingleMonth, isCrossYear } = resolveDateRange(query)
     const rawRows = await queryExportRows(query, startDate, endDate)
-    const buffer = buildMatrix(rawRows, startDate, endDate, targetMonth)
-    const fileName = `成品入库明细表_${targetMonth.replace('-', '')}.xlsx`
+    const buffer = buildMatrix(rawRows, startDate, endDate, targetMonth, isSingleMonth, isCrossYear)
+    const fileName = isSingleMonth
+      ? `成品入库明细表_${targetMonth.replace('-', '')}.xlsx`
+      : `成品入库明细表_${startDate.replaceAll('-', '')}_${endDate.replaceAll('-', '')}.xlsx`
     setResponseHeader(event, 'Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     setResponseHeader(event, 'Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`)
     setResponseHeader(event, 'Access-Control-Expose-Headers', 'Content-Disposition')

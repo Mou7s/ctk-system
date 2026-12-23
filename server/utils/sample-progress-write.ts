@@ -39,7 +39,15 @@ import {
   type WorkflowStage,
 } from './sample-progress-policy'
 import { mapSampleProgressRow, sampleProgressSelectColumns } from './sample-progress-read'
-import { sendSampleNotify, type SampleNotifyRole, type SampleNotifyTarget } from './sample-progress-notify'
+import {
+  sendSampleBatchNotify,
+  sendSampleNotify,
+  type SampleBatchNotifyItem,
+  type SampleBatchNotifyTarget,
+  type SampleNotifyResult,
+  type SampleNotifyRole,
+  type SampleNotifyTarget,
+} from './sample-progress-notify'
 import {
   affectedRows,
   bodyOf,
@@ -52,8 +60,10 @@ import {
 } from './write'
 
 const statusSet = new Set(['registered', 'purchasing', 'waiting_sample', 'received', 'testing', 'shipped', 'converted', 'closed', 'abnormal'])
-const ALLOWED_FILE_EXTENSIONS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.png', '.jpg', '.jpeg', '.webp', '.zip'])
+// 刻意仅按扩展名与大小校验、不校验文件头魔数，以兼容企业绿盾透明加密密文原样上传与内网下载
+const ALLOWED_FILE_EXTENSIONS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.png', '.jpg', '.jpeg', '.webp', '.zip', '.rar', '.7z'])
 const MAX_SAMPLE_FILE_BYTES = 50 * 1024 * 1024
+const MAX_BATCH_CREATE_ROWS = 100
 const PRIVATE_SAMPLE_SUBDIR = 'private/sample-progress'
 
 const fields = [
@@ -246,7 +256,8 @@ function todayStamp(): string {
   return parts.replaceAll('-', '')
 }
 
-async function generateSampleNo(connection: PoolConnection): Promise<string> {
+async function generateSampleNos(connection: PoolConnection, count: number): Promise<string[]> {
+  const safeCount = Math.max(1, count)
   const prefix = `SMP-${todayStamp()}-`
   const [rows] = await connection.query<RowDataPacket[]>(mysqlQueryOptions(`
     SELECT sample_no FROM tk_sample_progress
@@ -258,8 +269,13 @@ async function generateSampleNo(connection: PoolConnection): Promise<string> {
   `), [prefix, prefix])
   const last = String(rows?.[0]?.sample_no || '')
   const suffix = last.startsWith(prefix) ? last.slice(prefix.length) : ''
-  const nextSeq = /^\d+$/.test(suffix) ? Number(suffix) + 1 : 1
-  return `${prefix}${String(nextSeq).padStart(4, '0')}`
+  const startSeq = /^\d+$/.test(suffix) ? Number(suffix) + 1 : 1
+  return Array.from({ length: safeCount }, (_, idx) => `${prefix}${String(startSeq + idx).padStart(4, '0')}`)
+}
+
+async function generateSampleNo(connection: PoolConnection): Promise<string> {
+  const [single] = await generateSampleNos(connection, 1)
+  return single
 }
 
 function inferStatusOf(pick: (key: string) => unknown): string {
@@ -389,6 +405,247 @@ export async function addSampleProgress(event: H3Event) {
   const body = await bodyOf(event)
   return withIdempotentWriteSession(event, 'SampleProgressAdd', 'tk_custom:sampleProgress:add', requestId(event, body), body,
     (session, connection, claim) => createRow(event, session, connection, body, claim.requestId), '新增客户样品进度失败')
+}
+
+export async function batchAddSampleProgress(event: H3Event) {
+  let body: Record<string, unknown>
+  try {
+    body = await bodyOf(event)
+  } catch (error: any) {
+    return apiError(error?.message || '请求参数不符合规范', 400)
+  }
+
+  const headerRaw = body.header && typeof body.header === 'object' && !Array.isArray(body.header)
+    ? body.header as Record<string, unknown>
+    : {}
+  const itemsRaw = Array.isArray(body.items) ? body.items : []
+  const submit = Boolean(body.submit)
+
+  if (!itemsRaw.length) return apiError('请至少填写 1 行样品明细', 400)
+  if (itemsRaw.length > MAX_BATCH_CREATE_ROWS) {
+    return apiError(`单次最多批量创建 ${MAX_BATCH_CREATE_ROWS} 条样单，请分批提交`, 400)
+  }
+
+  let committed = false
+  const notifyGroups: Array<{ role: SampleNotifyRole; target: SampleBatchNotifyTarget }> = []
+
+  const response = await withIdempotentWriteSession(
+    event,
+    submit ? 'SampleProgressBatchSubmit' : 'SampleProgressBatchDraft',
+    SAMPLE_PROGRESS_QUERY_PERMISSION,
+    requestId(event, body),
+    body,
+    async (session, connection, claim) => {
+      const scope = resolveSampleProgressScope(session)
+      const canCreate = hasPermission(session, 'tk_custom:sampleProgress:add') || scope.isFull || scope.roles.sales
+      if (!canCreate) writeFail('当前账号没有新建样单权限', 403)
+
+      const header = stripDisallowedWriteFields(headerRaw, scope)
+      const headerSourceRaw = text(header.sampleSource)
+      const defaultSource: SampleSource = (SAMPLE_SOURCE_SET.has(headerSourceRaw) ? headerSourceRaw : 'outsource') as SampleSource
+      const defaultSalesperson = text(header.salesperson) || displayName(session)
+      const defaultOrderDate = dateText(header.sampleOrderDate) || new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date())
+
+      type PreparedRow = {
+        index: number
+        source: SampleSource
+        toStage: WorkflowStage
+        legacyStatus: string
+        onTime: string | null
+        enriched: Record<string, unknown>
+        remark: string | null
+      }
+
+      const prepared: PreparedRow[] = []
+      for (let i = 0; i < itemsRaw.length; i += 1) {
+        const rawItem = itemsRaw[i]
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+          writeFail(`第 ${i + 1} 行样品明细格式错误`, 400)
+        }
+        const item = stripDisallowedWriteFields(rawItem as Record<string, unknown>, scope)
+        const merged: Record<string, unknown> = {
+          ...header,
+          ...item,
+          salesperson: text(item.salesperson) || defaultSalesperson,
+          sampleOrderDate: dateText(item.sampleOrderDate) || defaultOrderDate,
+          sampleRequiredDate: dateText(item.sampleRequiredDate) || dateText(header.sampleRequiredDate),
+          unit: text(item.unit) || text(header.unit) || 'PCS',
+        }
+
+        const itemSourceRaw = text(item.sampleSource) || defaultSource
+        if (!SAMPLE_SOURCE_SET.has(itemSourceRaw)) {
+          writeFail(`第 ${i + 1} 行样单来源仅支持 自产(inhouse) 或 外协(outsource)`, 400)
+        }
+        const source = itemSourceRaw as SampleSource
+        merged.sampleSource = source
+
+        const partNo = text(merged.partNo)
+        const quantity = text(merged.quantity)
+        const requiredDate = dateText(merged.sampleRequiredDate)
+        if (!partNo) writeFail(`第 ${i + 1} 行 CTK part NO 不能为空`, 400)
+        if (!quantity) writeFail(`第 ${i + 1} 行数量不能为空`, 400)
+        if (submit && !requiredDate) writeFail(`第 ${i + 1} 行交期要求日期不能为空`, 400)
+
+        const toStage: WorkflowStage = submit
+          ? (source === 'inhouse' ? 'pending_merch' : 'pending_purchase')
+          : 'sales_draft'
+        const legacyStatus = submit
+          ? (source === 'inhouse' ? 'waiting_sample' : 'purchasing')
+          : resolveCreateStatus(merged)
+        const onTime = computeOnTimeStatus({
+          actualDeliveryDate: merged.actualDeliveryDate,
+          expectedDeliveryDate: merged.expectedDeliveryDate,
+          sampleRequiredDate: merged.sampleRequiredDate,
+        })
+        const remark = nullableText(item.remark ?? header.remark, 1000)
+
+        prepared.push({ index: i, source, toStage, legacyStatus, onTime, enriched: merged, remark })
+      }
+
+      const sampleNos = await generateSampleNos(connection, prepared.length)
+      const created: Array<{
+        id: number
+        sampleNo: string
+        partNo: string
+        sampleSource: SampleSource
+        workflowStage: WorkflowStage
+      }> = []
+
+      const purchaseItems: SampleBatchNotifyItem[] = []
+      const merchItems: SampleBatchNotifyItem[] = []
+
+      for (let i = 0; i < prepared.length; i += 1) {
+        const entry = prepared[i]
+        const sampleNo = sampleNos[i]
+        const enrichedBody: Record<string, unknown> = { ...entry.enriched, sampleNo }
+        const values = payloadValues(enrichedBody)
+
+        const result: any = await connection.query(mysqlQueryOptions(`
+          INSERT INTO tk_sample_progress
+            (${insertColumns}, on_time_status, workflow_stage, round_no, progress_status, remark, created_by_id, created_by_name, updated_by_id, updated_by_name)
+          VALUES (${insertValues}, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+        `), [
+          ...values,
+          entry.onTime,
+          entry.toStage,
+          entry.legacyStatus,
+          entry.remark,
+          session.userId,
+          displayName(session),
+          session.userId,
+          displayName(session),
+        ])
+
+        const id = Number(result[0]?.insertId || 0)
+        created.push({
+          id,
+          sampleNo,
+          partNo: text(enrichedBody.partNo),
+          sampleSource: entry.source,
+          workflowStage: entry.toStage,
+        })
+
+        if (submit && id > 0) {
+          const [insertedRows] = await connection.query<RowDataPacket[]>(mysqlQueryOptions(
+            `SELECT ${sampleProgressSelectColumns} FROM tk_sample_progress WHERE id = ? LIMIT 1`,
+          ), [id])
+          const snapshot = insertedRows[0] ? mapSampleProgressRow(insertedRows[0]) : enrichedBody
+          await connection.query(mysqlQueryOptions(`
+            INSERT INTO tk_sample_progress_round
+              (sample_id, round_no, action, from_stage, to_stage, actor_id, actor_name, actor_role, snapshot_json, remark)
+            VALUES (?, 1, 'submit', 'sales_draft', ?, ?, ?, ?, ?, ?)
+          `), [
+            id,
+            entry.toStage,
+            session.userId,
+            displayName(session),
+            scope.isFull ? 'admin' : 'sales',
+            JSON.stringify(snapshot),
+            entry.remark,
+          ])
+
+          const notifyItem: SampleBatchNotifyItem = {
+            sampleId: id,
+            sampleNo,
+            partNo: text(enrichedBody.partNo) || null,
+            packageName: text(enrichedBody.packageName) || null,
+            quantity: text(enrichedBody.quantity) || null,
+            unit: text(enrichedBody.unit) || null,
+            sampleRequiredDate: dateText(enrichedBody.sampleRequiredDate),
+          }
+          if (entry.source === 'inhouse') merchItems.push(notifyItem)
+          else purchaseItems.push(notifyItem)
+        }
+      }
+
+      await insertOperationLog(event, connection, session, '客户样品进度批量新增', 1, {
+        count: created.length,
+        submit,
+        sampleNos: created.map((item) => item.sampleNo),
+        requestId: claim.requestId,
+      })
+
+      committed = true
+      const operatorName = displayName(session)
+      const sharedMeta = {
+        customerName: text(header.customerName) || null,
+        customerCode: text(header.customerCode) || null,
+        salesperson: defaultSalesperson || null,
+        createdByName: operatorName,
+        operatorName,
+        remark: nullableText(header.remark, 1000),
+      }
+      if (purchaseItems.length) {
+        notifyGroups.push({
+          role: 'purchase',
+          target: {
+            ...sharedMeta,
+            title: '外协样品批量待采购处理',
+            sampleSource: 'outsource',
+            toStage: 'pending_purchase',
+            items: purchaseItems,
+          },
+        })
+      }
+      if (merchItems.length) {
+        notifyGroups.push({
+          role: 'merch',
+          target: {
+            ...sharedMeta,
+            title: '自产样品批量待跟单处理',
+            sampleSource: 'inhouse',
+            toStage: 'pending_merch',
+            items: merchItems,
+          },
+        })
+      }
+
+      return apiSuccess({
+        count: created.length,
+        submit,
+        items: created,
+        notify: [] as SampleNotifyResult[],
+      }, submit ? `已提交 ${created.length} 条样单并推送下一环节` : `已保存 ${created.length} 条样单草稿`)
+    },
+    '批量新增客户样品进度失败',
+  )
+
+  if (committed && notifyGroups.length && (response as any)?.code === 200) {
+    const allNotify: SampleNotifyResult[] = []
+    for (const group of notifyGroups) {
+      const results = await sendSampleBatchNotify([group.role], group.target)
+      allNotify.push(...results)
+    }
+    if ((response as any).data && typeof (response as any).data === 'object') {
+      ;(response as any).data.notify = allNotify
+    }
+  }
+  return response
 }
 
 export async function updateSampleProgress(event: H3Event) {
@@ -724,6 +981,8 @@ function contentTypeForExtension(ext: string): string {
     '.xls': 'application/vnd.ms-excel',
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     '.zip': 'application/zip',
+    '.rar': 'application/vnd.rar',
+    '.7z': 'application/x-7z-compressed',
   }
   return map[ext] || 'application/octet-stream'
 }
@@ -770,7 +1029,7 @@ export async function uploadSampleProgressFile(event: H3Event) {
   const displayFilename = sanitizeUploadDisplayName(file.filename)
   const ext = extname(displayFilename).toLowerCase()
   if (!ALLOWED_FILE_EXTENSIONS.has(ext)) {
-    return apiError('仅支持 .pdf/.doc/.docx/.xls/.xlsx/.png/.jpg/.jpeg/.webp/.zip 格式', 400)
+    return apiError('仅支持 .pdf/.doc/.docx/.xls/.xlsx/.png/.jpg/.jpeg/.webp/.zip/.rar/.7z 格式', 400)
   }
 
   const storedName = `${Date.now()}_${randomUUID().replaceAll('-', '')}${ext}`
@@ -870,8 +1129,11 @@ export async function downloadSampleProgressFile(event: H3Event) {
       return apiError('附件文件不存在', 404)
     }
     const displayFilename = String(row.file_name || basename(file))
+    // 明确使用 attachment + content-encoding: identity 原样透传二进制流，
+    // 防止代理压缩或浏览器内置预览器破坏绿盾透明加密文件头
     setHeader(event, 'content-type', contentTypeForExtension(extname(file).toLowerCase()))
     setHeader(event, 'content-length', stat.size)
+    setHeader(event, 'content-encoding', 'identity')
     setHeader(event, 'content-disposition', buildContentDisposition(displayFilename))
     setHeader(event, 'x-content-type-options', 'nosniff')
     setHeader(event, 'cache-control', 'private, no-store')

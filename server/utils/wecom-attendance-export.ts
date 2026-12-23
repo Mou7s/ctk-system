@@ -184,7 +184,7 @@ export function buildWecomAttendanceWorkbook(report: WecomAttendanceReport): XLS
       sumNum((e) => e.paidLeaveHours),
       report.summary.totalAbsentDays,
       report.summary.totalBukaCount,
-      report.summary.totalAnomalyDays,
+      sumNum((e) => e.anomalyDays),
       '',
     ],
   ]

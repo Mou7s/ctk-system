@@ -3,8 +3,8 @@ export function createSampleProgressApi(request) {
     listSampleProgress(query) {
       return request({ url: '/tk_custom/sample_progress/list', method: 'get', params: query })
     },
-    getSampleProgressOptions() {
-      return request({ url: '/tk_custom/sample_progress/options', method: 'get' })
+    getSampleProgressOptions(params) {
+      return request({ url: '/tk_custom/sample_progress/options', method: 'get', params })
     },
     getSampleProgressMyScope() {
       return request({ url: '/tk_custom/sample_progress/my-scope', method: 'get' })
@@ -14,6 +14,9 @@ export function createSampleProgressApi(request) {
     },
     addSampleProgress(data) {
       return request({ url: '/tk_custom/sample_progress', method: 'post', data })
+    },
+    batchAddSampleProgress(data) {
+      return request({ url: '/tk_custom/sample_progress/batch', method: 'post', data })
     },
     updateSampleProgress(data) {
       return request({ url: '/tk_custom/sample_progress', method: 'put', data })

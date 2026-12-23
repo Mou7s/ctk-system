@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  getShanghaiRecentArchiveRange,
   getShanghaiYesterdayAndToday,
   syncWecomAttendanceArchive,
   unixToUtc8Ymd,
@@ -18,6 +19,10 @@ describe('wecom-attendance-archive', () => {
     const ms = Date.UTC(2026, 11, 7, 16, 30, 0)
     expect(getShanghaiYesterdayAndToday(ms)).toEqual({
       startDate: '2026-12-07',
+      endDate: '2026-12-08',
+    })
+    expect(getShanghaiRecentArchiveRange(5, ms)).toEqual({
+      startDate: '2026-12-04',
       endDate: '2026-12-08',
     })
     expect(unixToUtc8Ymd(Math.floor(ms / 1000))).toBe('2026-12-08')
@@ -168,5 +173,59 @@ describe('wecom-attendance-archive', () => {
     expect(punchUpsert).toBeTruthy()
     expect(punchUpsert.sql).toContain('ON DUPLICATE KEY UPDATE')
     expect(executedSql.some((q) => /\b(DELETE|TRUNCATE)\b/i.test(q.sql))).toBe(false)
+  })
+
+  it('throws on non-zero WeCom errcode from user/list and preserves non-colliding zero-time missing punches', async () => {
+    const pool = {
+      query: vi.fn(async (sqlOrOpt) => {
+        const sql = typeof sqlOrOpt === 'string' ? sqlOrOpt : sqlOrOpt.sql
+        if (sql.includes('FROM sys_config')) {
+          return [[
+            { config_key: 'wx.work.corpId', config_value: 'corp_test' },
+            { config_key: 'wx.work.corpSecret', config_value: 'secret_test' },
+            { config_key: 'wx.work.corpSecretContacts', config_value: 'contacts_test' },
+          ]]
+        }
+        return [{ affectedRows: 1 }]
+      }),
+    }
+
+    // 1. user/list returning HTTP 200 with errcode != 0 must throw instead of silently archiving 0 users
+    const failFetch = vi.fn(async (url) => {
+      const u = String(url)
+      if (u.includes('/cgi-bin/gettoken')) return { ok: true, json: async () => ({ errcode: 0, access_token: 'tok' }) }
+      if (u.includes('/cgi-bin/user/list')) return { ok: true, json: async () => ({ errcode: 60011, errmsg: 'no privilege' }) }
+      if (u.includes('/cgi-bin/department/list')) return { ok: true, json: async () => ({ errcode: 0, department: [] }) }
+      if (u.includes('checkin/getcorpcheckinoption')) return { ok: true, json: async () => ({ errcode: 0, group: [] }) }
+      throw new Error(`Unexpected URL: ${u}`)
+    })
+    await expect(
+      syncWecomAttendanceArchive(pool, { startDate: '2026-12-07', endDate: '2026-12-07', fetchImpl: failFetch }),
+    ).rejects.toThrow('user/list')
+
+    // 2. Non-colliding missing punch with checkin_time=0 falls back to sch_checkin_time
+    const tsNoon = Math.floor(Date.UTC(2026, 11, 7, 5, 30, 0) / 1000)
+    const okFetch = vi.fn(async (url) => {
+      const u = String(url)
+      if (u.includes('/cgi-bin/gettoken')) return { ok: true, json: async () => ({ errcode: 0, access_token: 'tok' }) }
+      if (u.includes('/cgi-bin/user/list')) return { ok: true, json: async () => ({ errcode: 0, userlist: [{ userid: 'u1', name: '张三', department: [1] }] }) }
+      if (u.includes('/cgi-bin/department/list')) return { ok: true, json: async () => ({ errcode: 0, department: [{ id: 1, name: '总部' }] }) }
+      if (u.includes('checkin/getcorpcheckinoption')) return { ok: true, json: async () => ({ errcode: 0, group: [{ groupid: 22, groupname: '办公室', range: { userid: ['u1'] } }] }) }
+      if (u.includes('checkin/getcheckin_daydata')) return { ok: true, json: async () => ({ errcode: 0, datas: [] }) }
+      if (u.includes('checkin/getcheckindata')) {
+        return {
+          ok: true,
+          json: async () => ({
+            errcode: 0,
+            checkindata: [
+              { userid: 'u1', checkin_time: 0, sch_checkin_time: tsNoon, checkin_type: '上班打卡', exception_type: '未打卡' },
+            ],
+          }),
+        }
+      }
+      throw new Error(`Unexpected URL: ${u}`)
+    })
+    const summary = await syncWecomAttendanceArchive(pool, { startDate: '2026-12-07', endDate: '2026-12-07', fetchImpl: okFetch })
+    expect(summary.punchSyncedCount).toBe(1)
   })
 })

@@ -18,6 +18,7 @@ import {
   getAllowedTransitions,
   getAvailableTabs,
   isFieldHiddenByScope,
+  parseSampleBatchPasteText,
 } from '../packages/shared/sampleProgressWorkflow.js'
 
 const fullScope = {
@@ -240,11 +241,58 @@ describe('sampleProgressWorkflow pure calculations', () => {
 
     await api.getSampleProgressRounds(42)
     expect(mockRequest).toHaveBeenCalledWith({ url: '/tk_custom/sample_progress/42/rounds', method: 'get' })
+
+    await api.batchAddSampleProgress({ submit: true, header: { customerName: 'ACME' }, items: [{ partNo: 'CTK-1', quantity: '10' }] })
+    expect(mockRequest).toHaveBeenCalledWith({
+      url: '/tk_custom/sample_progress/batch',
+      method: 'post',
+      data: { submit: true, header: { customerName: 'ACME' }, items: [{ partNo: 'CTK-1', quantity: '10' }] },
+    })
   })
 
-  it('compiles drawer and page SFCs without legacy Element Plus, TkDate*, or UTimeline usage', () => {
+  it('parses Excel multi-row paste text with or without headers for batch creation', () => {
+    const withHeader = [
+      '产品型号\t封装\t数量\t单位\t交期要求\t来源',
+      'CTK-1001\tSOT-23\t100\tPCS\t2026/12/30\t外协',
+      'CTK-1002\tTO-252\t50\tPCS\t2026.12.31\t自产',
+    ].join('\n')
+    const parsedWithHeader = parseSampleBatchPasteText(withHeader)
+    expect(parsedWithHeader).toHaveLength(2)
+    expect(parsedWithHeader[0]).toMatchObject({
+      partNo: 'CTK-1001',
+      packageName: 'SOT-23',
+      quantity: '100',
+      unit: 'PCS',
+      sampleRequiredDate: '2026-12-30',
+      sampleSource: 'outsource',
+    })
+    expect(parsedWithHeader[1]).toMatchObject({
+      partNo: 'CTK-1002',
+      packageName: 'TO-252',
+      quantity: '50',
+      sampleRequiredDate: '2026-12-31',
+      sampleSource: 'inhouse',
+    })
+
+    const withoutHeader = 'CTK-2001\tSMA\t200\tPCS\t电源\t46mil\t2026-12-28\tDS-2001.pdf'
+    const parsedDefault = parseSampleBatchPasteText(withoutHeader, { unit: 'PCS' })
+    expect(parsedDefault).toHaveLength(1)
+    expect(parsedDefault[0]).toMatchObject({
+      partNo: 'CTK-2001',
+      packageName: 'SMA',
+      quantity: '200',
+      unit: 'PCS',
+      productApplication: '电源',
+      otherSpec: '46mil',
+      sampleRequiredDate: '2026-12-28',
+      datasheet: 'DS-2001.pdf',
+    })
+  })
+
+  it('compiles drawer, batch modal, and page SFCs without legacy Element Plus, TkDate*, or UTimeline usage', () => {
     const files = [
       resolve(process.cwd(), 'app/packages/ui/TkSampleProgressDrawer.vue'),
+      resolve(process.cwd(), 'app/packages/ui/TkSampleProgressBatchModal.vue'),
       resolve(process.cwd(), 'app/pages/tk_custom/sampleProgress/index.vue'),
     ]
     for (const filePath of files) {
@@ -261,7 +309,7 @@ describe('sampleProgressWorkflow pure calculations', () => {
       expect(source).not.toMatch(/<UTimeline/i)
     }
 
-    const pageSource = readFileSync(files[1], 'utf8')
+    const pageSource = readFileSync(files[2], 'utf8')
     expect(pageSource).toContain('absolute inset-0')
     expect(pageSource).toContain('overflow-y-auto')
     expect(pageSource).toContain('UCalendar')

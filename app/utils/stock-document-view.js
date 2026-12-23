@@ -23,11 +23,18 @@ export function truncatedBadgeText(truncated) {
 }
 
 /**
- * 月度矩阵导出文件名：与后端 targetMonth 口径一致（由开始日期所在月决定，
- * 跨月区间后端会直接拒绝）。
+ * 矩阵导出文件名：同月按「YYYYMM」命名，跨月按「YYYYMMDD_YYYYMMDD」命名，
+ * 与后端 stock-document-export.ts 口径保持一致。
  */
-export function matrixExportFileName(beginDate, prefix = '成品入库明细表') {
-  const month = String(beginDate || '').slice(0, 7)
+export function matrixExportFileName(beginDate, prefix = '成品入库明细表', endDate = '') {
+  const begin = String(beginDate || '').trim()
+  const end = String(endDate || '').trim()
+  const beginMatch = /^\d{4}-\d{2}-\d{2}$/.test(begin)
+  const endMatch = /^\d{4}-\d{2}-\d{2}$/.test(end)
+  if (beginMatch && endMatch && begin.slice(0, 7) !== end.slice(0, 7)) {
+    return `${prefix}_${begin.replaceAll('-', '')}_${end.replaceAll('-', '')}.xlsx`
+  }
+  const month = (begin || end).slice(0, 7)
   if (!/^\d{4}-\d{2}$/.test(month)) {
     const now = new Date()
     return `${prefix}_${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}.xlsx`

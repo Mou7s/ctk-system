@@ -17,6 +17,7 @@ import {
   detectTemporaryOffSaturdays,
   formatOfficeExceptions,
   formatSpItemDuration,
+  getDefaultAttendanceRange,
   loadArchivedDepartedAttendance,
   reconcileKitchenCanteenLegacyRule,
   reconcileOfficeLegacySixPunchRule,
@@ -24,6 +25,7 @@ import {
   resolveDayDivisor,
   resolveFallbackGroupCandidates,
   resolveOfficeDayCalculation,
+  resolveWorkshopShiftApprovalStatus,
   upsertWecomAttendanceProfile,
 } from '../../server/utils/wecom-attendance-calc'
 import { buildWecomAttendanceWorkbook } from '../../server/utils/wecom-attendance-export'
@@ -2254,5 +2256,360 @@ describe('WeCom attendance finance accounting & Excel workbook', () => {
       ],
     })
     expect(legacyFixed.regH).toBe(8)
+  })
+
+  it('preserves workshop day-shift morning punches on workday startDate while filtering true prev-night exits (P0-1)', () => {
+    const startDate = '2026-12-01' // Tuesday workday
+
+    // 1. 3-punch day shift on startDate (07:48 / 17:00 / 20:01) must keep 07:48 as 白班
+    const day3 = clusterWorkshopShifts([
+      ts('2026-12-01', '07:48:52'),
+      ts('2026-12-01', '17:00:42'),
+      ts('2026-12-01', '20:01:13'),
+    ], startDate)
+    expect(day3).toHaveLength(1)
+    expect(day3[0]).toHaveLength(3)
+    const analyzedDay3 = analyzeWorkshopShift(32, day3[0], { financeGroup: '月薪11小时' })
+    expect(analyzedDay3.shiftType).toBe('白班')
+    expect(analyzedDay3.regularHours).toBe(11)
+
+    // 2. 2-punch consecutive day shifts starting on startDate must NOT drop 07:55 or flip into fake night shifts
+    const day2 = clusterWorkshopShifts([
+      ts('2026-12-01', '07:55:00'),
+      ts('2026-12-01', '17:30:00'),
+      ts('2026-12-02', '07:55:00'),
+      ts('2026-12-02', '17:30:00'),
+    ], startDate)
+    expect(day2).toHaveLength(2)
+    expect(analyzeWorkshopShift(33, day2[0]).shiftType).toBe('白班')
+    expect(analyzeWorkshopShift(33, day2[1]).shiftType).toBe('白班')
+
+    // 3. Prev-month night shift paired via startDate-1 evening punch naturally belongs to 11-30
+    const pairedPrevNight = clusterWorkshopShifts([
+      ts('2026-11-30', '19:45:00'),
+      ts('2026-12-01', '07:35:00'),
+      ts('2026-12-01', '19:46:00'),
+      ts('2026-12-02', '07:32:00'),
+    ], startDate)
+    expect(pairedPrevNight).toHaveLength(2)
+    expect(analyzeWorkshopShift(33, pairedPrevNight[0]).date).toBe('2026-11-30')
+    expect(analyzeWorkshopShift(33, pairedPrevNight[1]).date).toBe('2026-12-01')
+
+    // 4. Orphaned prev-month night exit on startDate followed by supper-pattern night shift is still filtered
+    const orphanedPrevNight = clusterWorkshopShifts([
+      ts('2026-12-01', '08:05:00'),
+      ts('2026-12-01', '19:45:00'),
+      ts('2026-12-01', '23:25:00'),
+      ts('2026-12-02', '08:05:00'),
+    ], startDate)
+    expect(orphanedPrevNight).toHaveLength(1)
+    expect(analyzeWorkshopShift(33, orphanedPrevNight[0]).shiftType).toBe('夜班')
+
+    // 5. Full prev-day (st - 24h) day/mid shift ending at 17:30 or 23:30 must NOT absorb startDate 07:45 morning punch
+    const prevDayAndCurDay = clusterWorkshopShifts([
+      ts('2026-11-30', '07:50:00'),
+      ts('2026-11-30', '17:30:00'),
+      ts('2026-12-01', '07:45:00'),
+      ts('2026-12-01', '12:00:00'),
+      ts('2026-12-01', '17:30:00'),
+    ], startDate)
+    expect(prevDayAndCurDay).toHaveLength(2)
+    expect(analyzeWorkshopShift(33, prevDayAndCurDay[0]).date).toBe('2026-11-30')
+    const dec1FromDay = analyzeWorkshopShift(33, prevDayAndCurDay[1])
+    expect(dec1FromDay.date).toBe('2026-12-01')
+    expect(dec1FromDay.shiftType).toBe('白班')
+    expect(dec1FromDay.regularHours).toBe(8)
+
+    const prevMidAndCurDay = clusterWorkshopShifts([
+      ts('2026-11-30', '11:53:00'),
+      ts('2026-11-30', '17:01:00'),
+      ts('2026-11-30', '17:27:00'),
+      ts('2026-11-30', '23:30:00'),
+      ts('2026-12-01', '07:46:00'),
+      ts('2026-12-01', '12:02:00'),
+      ts('2026-12-01', '17:31:00'),
+    ], startDate)
+    expect(prevMidAndCurDay).toHaveLength(2)
+    expect(analyzeWorkshopShift(33, prevMidAndCurDay[0]).date).toBe('2026-11-30')
+    const dec1FromMid = analyzeWorkshopShift(33, prevMidAndCurDay[1])
+    expect(dec1FromMid.date).toBe('2026-12-01')
+    expect(dec1FromMid.shiftType).toBe('白班')
+    expect(dec1FromMid.regularHours).toBe(8)
+  })
+
+  it('computes Shanghai defaultAttendanceRange ending yesterday (or 1st on month start) and protects weekend swap from today deficit (P0-2)', () => {
+    // 2026-12-14 01:30 +08:00 == 2026-12-13 17:30 UTC
+    expect(getDefaultAttendanceRange(Date.UTC(2026, 11, 13, 17, 30, 0))).toEqual({
+      startDate: '2026-12-01',
+      endDate: '2026-12-13',
+    })
+    // 2026-12-01 01:30 +08:00 == 2026-11-30 17:30 UTC
+    expect(getDefaultAttendanceRange(Date.UTC(2026, 10, 30, 17, 30, 0))).toEqual({
+      startDate: '2026-12-01',
+      endDate: '2026-12-01',
+    })
+
+    // Including today (in-progress) uses completed workdays & completed regular hours for deficit check
+    const noEvap = applyHourlyWeekendSwap({
+      financeGroup: '时薪',
+      shouldAttendDays: 9, // completed workdays excluding today
+      regularHours: 72,
+      regularHoursForDeficit: 72,
+      weekdayOvertimeHours: 10,
+      weekendOvertimeHours: 16,
+      dayDivisor: 8,
+      swapWeekend: true,
+    })
+    expect(noEvap.weekendOvertimeHours).toBe(16)
+    expect(noEvap.swappedHours).toBe(0)
+  })
+
+  it('normalizes full-day 0-punch past office workdays to full-day absent instead of 0.5d (P1-5)', () => {
+    const res = resolveOfficeDayCalculation({
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 0,
+      rawWorkH: 0,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [
+        { exception: 3, count: 1, duration: 0 },
+        { exception: 4, count: 1, duration: 4 * 3600 },
+      ],
+      tripOutHours: 0,
+      ymd: '2026-12-10',
+      isPastDay: true,
+    })
+    const ex = formatOfficeExceptions(res.exceptionInfos)
+    expect(ex.status).toBe('旷工8h')
+    expect(ex.hasAbsent).toBe(true)
+    expect(ex.absentSec).toBe(8 * 3600)
+    expect(ex.hasOtherAnomaly).toBe(false)
+
+    // In-progress today (isPastDay=false) should not be upgraded prematurely
+    const todayRes = resolveOfficeDayCalculation({
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 0,
+      rawWorkH: 0,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [
+        { exception: 3, count: 1, duration: 0 },
+        { exception: 4, count: 1, duration: 4 * 3600 },
+      ],
+      tripOutHours: 0,
+      ymd: '2026-12-14',
+      isPastDay: false,
+    })
+    expect(formatOfficeExceptions(todayRes.exceptionInfos).absentSec).toBe(4 * 3600)
+  })
+
+  it('aligns group 32 non-11h financeGroup cap with dayDivisor, uses dayDivisor for day-based leave, and skips statutory holiday absence in kitchen legacy rule', () => {
+    // Group 32 manually overridden to 月薪 -> 8h regular cap (matches resolveDayDivisor('月薪', 32) === 8)
+    const custom32 = analyzeWorkshopShift(32, [ts('2026-11-09', '07:55:00'), ts('2026-11-09', '20:30:00')], {
+      financeGroup: '月薪',
+    })
+    expect(resolveDayDivisor('月薪', 32)).toBe(8)
+    expect(custom32.regularHours).toBe(8)
+
+    // Day-based leave (time_type=0) scales by dayDivisor (10h for kitchen, 12h for guard)
+    expect(formatSpItemDuration({ type: 1, name: '年假', count: 1, duration: 86400, time_type: 0 }, 10).hours).toBe(10)
+    expect(formatSpItemDuration({ type: 1, name: '事假', count: 1, duration: 86400, time_type: 0 }, 12).hours).toBe(12)
+
+    // Kitchen legacy rule on statutory holiday with 0 punches -> NOT marked absent
+    const holKitchen = reconcileKitchenCanteenLegacyRule({
+      ymd: '2026-10-01',
+      empGroupId: 26,
+      historicalRuleGroupId: 18,
+      dayType: 0,
+      exceptionInfos: [],
+      rawPunches: [],
+      rawWorkH: 0,
+      stdWorkH: 10,
+    })
+    expect(holKitchen.reconciled).toBe(true)
+    expect(holKitchen.dayType).toBe(1)
+    expect(holKitchen.exceptionInfos).toEqual([])
+  })
+
+  it('supports partial profile updates without wiping omitted fields and aligns export totalAnomalyDays with employee rows', async () => {
+    const prevRuntimeConfig = globalThis.useRuntimeConfig
+    globalThis.useRuntimeConfig = () => ({})
+    try {
+      const calls = []
+      const mockPool = {
+        query: async (sqlOrOpt, params) => {
+          calls.push({ sql: typeof sqlOrOpt === 'string' ? sqlOrOpt : sqlOrOpt.sql, params })
+          return [{ affectedRows: 1 }]
+        },
+      }
+      await upsertWecomAttendanceProfile(mockPool, {
+        userid: 'u_partial',
+        isExempt: true,
+        updatedBy: 'admin',
+      })
+      expect(calls).toHaveLength(1)
+      expect(calls[0].sql).toContain('is_exempt = VALUES(is_exempt)')
+      expect(calls[0].sql).not.toContain('employee_code = VALUES(employee_code)')
+      expect(calls[0].sql).not.toContain('finance_group = VALUES(finance_group)')
+      expect(calls[0].sql).not.toContain('remark = VALUES(remark)')
+    } finally {
+      if (prevRuntimeConfig === undefined) delete globalThis.useRuntimeConfig
+      else globalThis.useRuntimeConfig = prevRuntimeConfig
+    }
+
+    // Group 18 warning exposes rawFinanceGroup / rawProfileRemark and Excel totalAnomalyDays matches column sum
+    const warn = buildFallbackGroupWarningRecords({
+      startDate: '2026-12-01',
+      endDate: '2026-12-10',
+      candidates: [{
+        userid: 'u18',
+        employeeCode: '009999',
+        name: '测试员',
+        dept: '研发部',
+        groupid: 18,
+        groupName: '通用',
+        financeGroup: '月薪',
+        rawFinanceGroup: '',
+        profileRemark: '原始备注',
+        rawProfileRemark: '原始备注',
+      }],
+      punchesByUser: new Map([
+        ['u18', [ts('2026-12-01', '08:00:00'), ts('2026-12-02', '08:00:00'), ts('2026-12-03', '08:00:00')]],
+      ]),
+    })
+    expect(warn.employees[0].rawFinanceGroup).toBe('')
+    expect(warn.employees[0].rawProfileRemark).toBe('原始备注')
+    expect(warn.employees[0].anomalyDays).toBe(3)
+
+    const wb = buildWecomAttendanceWorkbook({
+      meta: { startDate: '2026-12-01', endDate: '2026-12-10', scope: 'all', generatedAt: '2026-12-11T00:00:00Z', totalEmployees: 1 },
+      summary: {
+        employeeCount: 1, workshopCount: 0, officeCount: 1,
+        totalRegularHours: 0, totalWeekdayOvertimeHours: 0, totalWeekendOvertimeHours: 0,
+        totalHolidayOvertimeHours: 0, totalOvertimeHours: 0, totalNightAllowanceCount: 0,
+        totalNightAllowanceMissCount: 0, totalLeaveCount: 0, totalBukaCount: 0,
+        totalAbsentDays: 0, totalAnomalyDays: 1, // deliberately stale vs employee row anomalyDays=3
+      },
+      employees: warn.employees,
+      dailyDetails: [],
+      anomalies: warn.anomalies,
+    })
+    const aoa1 = XLSX.utils.sheet_to_json(wb.Sheets['全厂考勤汇总'], { header: 1 })
+    expect(aoa1[3][25]).toBe(3)
+  })
+
+  it('reconciles workshop missing/short-span shifts against approved leaves and enhances office punch details for buka/annual/full-day leave', () => {
+    // 1. Workshop: single punch or <0.5h span + 8h 事假 (>=4h) -> 请假, not anomaly, clears missingSlotsText
+    expect(resolveWorkshopShiftApprovalStatus({
+      status: '漏卡(仅1次)',
+      creditedDutyHours: 0,
+      bukaCount: 0,
+      leaveHours: 8,
+    })).toEqual({ status: '请假', isAnomaly: false, clearMissingSlots: true })
+
+    expect(resolveWorkshopShiftApprovalStatus({
+      status: '时长过短(<0.5h)',
+      creditedDutyHours: 0,
+      bukaCount: 0,
+      leaveHours: 8,
+    })).toEqual({ status: '请假', isAnomaly: false, clearMissingSlots: true })
+
+    // 2. Workshop: short 2h leave (<4h) without trip/out/annual/buka -> keeps anomaly to avoid swallowing real missing punch
+    expect(resolveWorkshopShiftApprovalStatus({
+      status: '漏卡(仅1次)',
+      creditedDutyHours: 0,
+      bukaCount: 0,
+      leaveHours: 2,
+    })).toEqual({ status: '漏卡(仅1次)', isAnomaly: true, clearMissingSlots: false })
+
+    // 3. Workshop: trip/out/annual or buka -> clears both 漏卡 and 时长过短(<0.5h) to 正常
+    expect(resolveWorkshopShiftApprovalStatus({
+      status: '时长过短(<0.5h)',
+      creditedDutyHours: 4,
+      bukaCount: 0,
+      leaveHours: 0,
+    })).toEqual({ status: '正常', isAnomaly: false, clearMissingSlots: true })
+
+    expect(resolveWorkshopShiftApprovalStatus({
+      status: '漏卡(仅1次)',
+      creditedDutyHours: 0,
+      bukaCount: 1,
+      leaveHours: 0,
+    })).toEqual({ status: '正常', isAnomaly: false, clearMissingSlots: true })
+
+    // 4. Office: bukaCovered clears missing slot in buildOfficeDayPunchDetails with '补卡' label
+    const ymd = '2026-12-09'
+    const rawMissing1330 = [
+      { checkin_type: '上班打卡', exception_type: '', checkin_time: ts(ymd, '07:55:00'), sch_checkin_time: ts(ymd, '08:00:00') },
+      { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '12:02:00'), sch_checkin_time: ts(ymd, '12:00:00') },
+      { checkin_type: '上班打卡', exception_type: '未打卡', checkin_time: ts(ymd, '13:30:00'), sch_checkin_time: ts(ymd, '13:30:00') },
+      { checkin_type: '下班打卡', exception_type: '', checkin_time: ts(ymd, '17:32:00'), sch_checkin_time: ts(ymd, '17:30:00') },
+    ]
+    const bukaCalc = resolveOfficeDayCalculation({
+      empGroupId: 22,
+      financeGroup: '月薪',
+      dayDivisor: 8,
+      dayType: 0,
+      isStatHoliday: false,
+      isGuard: false,
+      checkinCount: 3,
+      rawWorkH: 5,
+      stdWorkH: 8,
+      otWorkSec: 0,
+      otRestSec: 0,
+      otHolSec: 0,
+      otDurationSec: 0,
+      legacyWorkdayOtH: null,
+      exceptionInfos: [{ exception: 3, count: 1, duration: 0 }],
+      tripOutHours: 0,
+      bukaCount: 1,
+      ymd,
+      rawPunches: rawMissing1330,
+    })
+    expect(bukaCalc.bukaCovered).toBe(true)
+    const bukaDetails = buildOfficeDayPunchDetails({
+      ymd,
+      rawPunches: rawMissing1330,
+      bukaCovered: bukaCalc.bukaCovered,
+    })
+    expect(bukaDetails.missingSlotsText).toBe('')
+    expect(bukaDetails.allPunches[2]).toMatchObject({ status: 'normal', label: '补卡' })
+
+    // 5. Office: annualLeaveCovered distinguishes '年假' from '出差/外出'
+    const annualDetails = buildOfficeDayPunchDetails({
+      ymd,
+      rawPunches: rawMissing1330,
+      tripOutCovered: true,
+      annualLeaveCovered: true,
+    })
+    expect(annualDetails.missingSlotsText).toBe('')
+    expect(annualDetails.allPunches[2]).toMatchObject({ status: 'normal', label: '年假' })
+
+    // 6. Office: fullDayLeaveCovered labels missing slots as '请假' and clears missingSlotsText
+    const fullLeaveDetails = buildOfficeDayPunchDetails({
+      ymd,
+      rawPunches: rawMissing1330,
+      fullDayLeaveCovered: true,
+    })
+    expect(fullLeaveDetails.missingSlotsText).toBe('')
+    expect(fullLeaveDetails.allPunches[2]).toMatchObject({ status: 'normal', label: '请假' })
   })
 })

@@ -6,7 +6,9 @@ import {
   buildItAssetLabelRows,
   buildItAssetPrintHtml,
   buildItAssetQrPayload,
+  formatItAssetCpuShort,
   formatItAssetHardwareSummary,
+  formatItAssetLabelConfig,
   formatItAssetLabelFields,
   formatItAssetModelText,
   getItAssetPrintStatusMeta,
@@ -36,6 +38,19 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     expect(formatItAssetHardwareSummary({ cpuSpec: 'i5-13400', memorySpec: '16GB', diskSpec: '512GB SSD' })).toBe(
       'i5-13400 / 16GB / 512GB SSD',
     )
+  })
+
+  it('shortens CPU text and builds compact label config summary', () => {
+    expect(formatItAssetCpuShort('Intel(R) Core(TM) i5-9500 CPU @ 3.00GHz')).toBe('i5-9500')
+    expect(formatItAssetCpuShort('AMD Ryzen 5 5600GT with Radeon Graphics')).toBe('Ryzen 5 5600GT')
+    expect(formatItAssetCpuShort('')).toBe('')
+    expect(formatItAssetLabelConfig({
+      cpuSpec: 'Intel Core i5-4590 @ 3.30GHz',
+      memorySpec: '8GB',
+      diskSpec: '120GB SSD + 1TB HDD',
+    })).toBe('i5-4590/8G/120G SSD+1T HDD')
+    expect(formatItAssetLabelConfig({ cpuSpec: 'i5-6500' })).toBe('i5-6500')
+    expect(formatItAssetLabelConfig({})).toBe('')
   })
 
   it('normalizes label display fields with safe fallbacks and clamps top reserve mm', () => {
@@ -86,7 +101,6 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     })
     expect(compactRows).toEqual([
       { key: 'assetName', label: '名称', value: '办公笔记本' },
-      { key: 'model', label: '型号', value: '小米 Redmi Book 16 2024', multiline: true },
       { key: 'useDept', label: '部门', value: '总经办' },
       { key: 'userName', label: '使用人', value: '刘楚歌' },
     ])
@@ -102,11 +116,29 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     })
     expect(fullRows).toEqual([
       { key: 'assetName', label: '名称', value: '研发工作站' },
-      { key: 'model', label: '型号', value: '戴尔 Precision 3660', multiline: true },
       { key: 'useDept', label: '部门', value: '研发部' },
       { key: 'userName', label: '使用人', value: '王工' },
       { key: 'location', label: '位置', value: 'A栋3楼' },
       { key: 'purchaseDate', label: '日期', value: '2026-03-15', mono: true },
+    ])
+
+    const configRows = buildItAssetLabelRows({
+      assetName: '办公台式机',
+      brand: '华硕',
+      model: 'PRIME H310M-F',
+      cpuSpec: 'Intel Core i5-9500 @ 3.00GHz',
+      memorySpec: '16GB',
+      diskSpec: '960GB SSD + 500GB HDD',
+      osVersion: 'Windows 10 专业版',
+      useDept: '工程部',
+      userName: '王工',
+      ipAddress: '192.168.1.131',
+    })
+    expect(configRows).toEqual([
+      { key: 'assetName', label: '名称', value: '办公台式机' },
+      { key: 'model', label: '型号', value: 'i5-9500/16G/960G SSD+500G HDD', small: true },
+      { key: 'useDept', label: '部门', value: '工程部' },
+      { key: 'userName', label: '使用人', value: '王工' },
     ])
   })
 
@@ -157,7 +189,7 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     expect(html).toContain('font-size: 7.2pt;')
     expect(html).toContain('font-size: 6.2pt;')
     expect(html).toContain('font-weight: 400;')
-    expect(html).toContain('class="v is-multiline"')
+    expect(html).not.toContain('class="v is-multiline"')
     expect(html).not.toContain('<header class="label-header">')
     expect(html).not.toContain('示例企业有限公司')
     expect(html).toContain('工程机&lt;script&gt;alert(1)&lt;/script&gt;')
@@ -175,6 +207,32 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     expect(labels[1]).toContain('<div class="info-list is-compact">')
     expect(labels[1]).toContain('>位置<')
     expect(labels[1]).toContain('>日期<')
+  })
+
+  it('shows cpu/ram/disk on a single model row without motherboard info, system or IP rows', () => {
+    const html = buildItAssetPrintHtml([
+      {
+        assetNo: 'TK-PC-0125',
+        assetName: '办公台式机',
+        brand: '华硕',
+        model: 'PRIME H310M-K R2.0',
+        cpuSpec: 'Intel Core i5-6500 @ 3.20GHz',
+        memorySpec: '16GB',
+        diskSpec: '512GB SSD',
+        osVersion: 'Windows 10 专业版',
+        useDept: '国内跟单组',
+        userName: '马智慧',
+        ipAddress: '192.168.1.89',
+      },
+    ])
+    expect(html).toContain('i5-6500/16G/512G SSD')
+    expect(html).toContain('class="v is-small"')
+    expect(html).not.toContain('PRIME H310M-K')
+    expect(html).not.toContain('>配置<')
+    expect(html).not.toContain('>系统<')
+    expect(html).not.toContain('Windows 10 专业版')
+    expect(html).not.toContain('>IP<')
+    expect(html).not.toContain('192.168.1.89')
   })
 
   it('renders company header when topReserveMm is set to 0 for blank label rolls', () => {

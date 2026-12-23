@@ -217,7 +217,16 @@
       @pagination="getList"
     />
 
-    <!-- 4-Stage Workflow Drawer (Single Entry for Create / Edit / Transition / Files / Rework) -->
+    <!-- Batch Create Modal (Header + Multi-Row Table, similar to Quotation) -->
+    <TkSampleProgressBatchModal
+      v-model="batchModalOpen"
+      :scope="userScope"
+      :default-salesperson="defaultSalespersonName"
+      :can-import="canImport"
+      @saved="handleDrawerSaved"
+    />
+
+    <!-- 4-Stage Workflow Drawer (Single Entry for Edit / Transition / Files / Rework) -->
     <TkSampleProgressDrawer
       v-model="drawerOpen"
       :record="activeDrawerRow"
@@ -250,6 +259,7 @@ import { hasStaticPermission } from '@/router/static-navigation'
 import useUserStore from '@/store/modules/user'
 import TkSampleProgressGrid from '@/packages/ui/TkSampleProgressGrid.vue'
 import TkSampleProgressDrawer from '@/packages/ui/TkSampleProgressDrawer.vue'
+import TkSampleProgressBatchModal from '@/packages/ui/TkSampleProgressBatchModal.vue'
 
 import {
   deleteSampleProgress,
@@ -270,8 +280,10 @@ const gridFilterCount = ref(0)
 const activeTab = ref('all')
 const userScope = ref({ ...DEFAULT_RESTRICTED_SCOPE })
 const drawerOpen = ref(false)
+const batchModalOpen = ref(false)
 const drawerMode = ref('view')
 const activeDrawerRow = ref(null)
+const defaultSalespersonName = computed(() => String(userStore.nickName || userStore.name || '').trim())
 const dateRangeOpen = ref(false)
 const calendarMonths = useCalendarMonths()
 const dateRangeCalendar = shallowRef(null)
@@ -512,14 +524,7 @@ function clearGridFilters() {
 }
 
 function openCreateDrawer() {
-  drawerMode.value = 'create'
-  activeDrawerRow.value = {
-    sampleSource: 'outsource',
-    workflowStage: 'sales_draft',
-    roundNo: 1,
-    unit: 'PCS',
-  }
-  drawerOpen.value = true
+  batchModalOpen.value = true
 }
 
 function openRowDrawer(row) {

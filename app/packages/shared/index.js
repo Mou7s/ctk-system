@@ -129,6 +129,8 @@ export {
   getItAssetPrintStatusMeta,
   formatItAssetModelText,
   formatItAssetHardwareSummary,
+  formatItAssetCpuShort,
+  formatItAssetLabelConfig,
   buildItAssetQrPayload,
   formatItAssetLabelFields,
   buildItAssetLabelRows,

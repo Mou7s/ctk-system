@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vitest'
 const PAGES = [
   'tk_custom/npi/index.vue',
   'tk_custom/supplierAccess/index.vue',
-  'tk_custom/sampleTest/index.vue',
   'tk_custom/kucun/index.vue',
   'tk_custom/pd/index.vue',
   'tk_custom/talent_pool/index.vue',
@@ -34,8 +33,8 @@ describe('日期选择统一 UCalendar（原生 type="date" 不回归）', () =>
     })
   }
 
-  it('胶囊筛选（npi/supplierAccess/sampleTest）连原生日期样式残渣也清掉了', () => {
-    for (const rel of ['tk_custom/npi/index.vue', 'tk_custom/supplierAccess/index.vue', 'tk_custom/sampleTest/index.vue']) {
+  it('胶囊筛选（npi/supplierAccess）连原生日期样式残渣也清掉了', () => {
+    for (const rel of ['tk_custom/npi/index.vue', 'tk_custom/supplierAccess/index.vue']) {
       const source = sourceOf(rel)
       expect(source).not.toContain('capsule-input')
       expect(source).not.toContain('calendar-picker-indicator')

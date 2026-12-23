@@ -32,7 +32,6 @@ import { createVideoLibraryApi } from './modules/videoLibrary.js';
 import { createQuotationApi } from './modules/quotation.js';
 import { createDomesticQuotationApi } from './modules/domesticQuotation.js';
 import { createSampleProgressApi } from './modules/sampleProgress.js';
-import { createSampleTestApi } from './modules/sampleTest.js';
 import { createNpiApi } from './modules/npi.js';
 import { createSupplierAccessApi } from './modules/supplierAccess.js';
 import { createOrganizationApi } from './modules/organization.js';
@@ -83,7 +82,6 @@ export function createTkApi(request) {
     ...createQuotationApi(request),
     ...createDomesticQuotationApi(request),
     ...createSampleProgressApi(request),
-    ...createSampleTestApi(request),
     ...createNpiApi(request),
     ...createSupplierAccessApi(request),
     ...createOrganizationApi(request),

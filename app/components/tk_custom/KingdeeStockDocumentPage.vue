@@ -174,7 +174,7 @@ async function handleExportMatrix() {
     const blob = new Blob([res], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
-    link.download = matrixExportFileName(params.beginDate, prefix)
+    link.download = matrixExportFileName(params.beginDate, prefix, params.endDate)
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -192,10 +192,10 @@ const pageSize = ref(10)
 
 const isSalesOutbound = computed(() => props.type === 'salesOutbound')
 const pageTitle = computed(() => isSalesOutbound.value ? '销售出库单' : '生产入库单')
-const exportButtonLabel = computed(() => isSalesOutbound.value ? '导出成品出库明细表' : '导出成品入库明细表（已审核·按月）')
+const exportButtonLabel = computed(() => isSalesOutbound.value ? '导出成品出库明细表' : '导出成品入库明细表（已审核）')
 const exportButtonTitle = computed(() => isSalesOutbound.value
   ? '按当前筛选条件导出成品出库矩阵表'
-  : '按当前筛选条件导出，仅含已审核入库，按单月生成矩阵表')
+  : '按当前筛选条件导出，仅含已审核入库，支持跨月连续生成矩阵表（最长 93 天）')
 const pageDescription = computed(() => isSalesOutbound.value
   ? '实时查询金蝶销售出库单、客户、实发数量和出库仓库'
   : '实时查询金蝶生产入库单、来源生产订单、实收数量、塑封成品仓及封装仓位')

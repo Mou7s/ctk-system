@@ -7,7 +7,11 @@ import {
   syncWecomAttendanceArchive,
 } from '../../../../utils/wecom-attendance-archive'
 
-const PERMISSIONS = ['tk_custom:wecomAttendance:list', 'tk_custom:wecomAttendance:edit'] as const
+const PERMISSIONS = [
+  'tk_custom:wecomAttendance:sync',
+  'tk_custom:wecomAttendance:edit',
+  'tk_custom:wecomAttendance:list',
+] as const
 const MAX_RANGE_DAYS = 93
 
 function bodyText(value: unknown): string {

@@ -110,6 +110,17 @@ export const USB_CONTROL_STATUS_SET = new Set<UsbControlStatus>([
   'unknown',
 ])
 
+const HARDWARE_UPDATE_COLUMNS: Record<string, { column: string; max: number }> = {
+  assetName: { column: 'asset_name', max: 120 },
+  brand: { column: 'brand', max: 64 },
+  model: { column: 'model', max: 120 },
+  serialNo: { column: 'serial_no', max: 100 },
+  cpuSpec: { column: 'cpu_spec', max: 100 },
+  memorySpec: { column: 'memory_spec', max: 64 },
+  diskSpec: { column: 'disk_spec', max: 64 },
+  osVersion: { column: 'os_version', max: 80 },
+}
+
 export const PRINT_CONTROL_STATUS_SET = new Set<PrintControlStatus>([
   'restricted',
   'allowed',
@@ -193,6 +204,11 @@ export interface ExistingItAssetRow {
   device_type: string
   brand: string | null
   model: string | null
+  serial_no?: string | null
+  cpu_spec?: string | null
+  memory_spec?: string | null
+  disk_spec?: string | null
+  os_version?: string | null
   use_dept: string | null
   user_userid: string | null
   user_name: string | null
@@ -204,6 +220,13 @@ export interface ExistingItAssetRow {
   print_control_status?: string | null
   print_count: number
   remark: string | null
+}
+
+export interface LvDunHardwareChange {
+  key: 'deviceType' | 'assetName' | 'brand' | 'model' | 'serialNo' | 'cpuSpec' | 'memorySpec' | 'diskSpec' | 'osVersion'
+  label: string
+  oldValue: string
+  newValue: string
 }
 
 export interface LvDunSyncUpdateItem {
@@ -227,6 +250,7 @@ export interface LvDunSyncUpdateItem {
   newUsbControlStatus?: UsbControlStatus
   oldPrintControlStatus?: PrintControlStatus
   newPrintControlStatus?: PrintControlStatus
+  hardwareChanges?: LvDunHardwareChange[]
   printCount: number
 }
 
@@ -412,6 +436,70 @@ function hwFirst(bag: Record<string, Array<{ r: number; v: string }>> | undefine
   const items = bag?.[String(propId)]
   if (!Array.isArray(items) || !items.length) return ''
   return String(items[0]?.v || '').trim()
+}
+
+function hwPairs(bag: Record<string, Array<{ r: number; v: string }>> | undefined, propId: number): Array<{ r: number; v: string }> {
+  const items = bag?.[String(propId)]
+  if (!Array.isArray(items) || !items.length) return []
+  return items
+    .map((item) => ({ r: Number(item?.r) || 0, v: String(item?.v || '').trim() }))
+    .sort((a, b) => a.r - b.r)
+}
+
+function cleanHwCpu(raw: string): string {
+  return String(raw ?? '')
+    .replace(/\(R\)|\(TM\)/gi, '')
+    .replace(/\s+CPU\s*@/i, ' @')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100)
+}
+
+function cleanHwOs(raw: string): string {
+  return String(raw ?? '').replace(/^Microsoft\s+/i, '').trim().slice(0, 80)
+}
+
+function cleanHwMemory(total: string, slotValues: string[]): string {
+  const totalText = String(total ?? '').trim()
+  if (totalText && !/to be filled|default string/i.test(totalText)) return totalText.slice(0, 64)
+  const slots = slotValues.filter((v) => v && !/to be filled|default string/i.test(v))
+  if (!slots.length) return ''
+  const parsed = slots.map((v) => v.match(/^(\d+(?:\.\d+)?)\s*GB$/i))
+  if (parsed.every(Boolean)) {
+    const sum = parsed.reduce((acc, m) => acc + Number(m![1]), 0)
+    return `${Number.isInteger(sum) ? sum : Number(sum.toFixed(1))}GB`
+  }
+  return slots.join('+').slice(0, 64)
+}
+
+function formatHwDiskSummary(bag: Record<string, Array<{ r: number; v: string }>> | undefined): string {
+  const sizes = hwPairs(bag, 20702).filter((p) => p.v)
+  if (!sizes.length) return ''
+  const typeByR = new Map(hwPairs(bag, 20703).map((p) => [p.r, p.v]))
+  const parts: string[] = []
+  for (const { r, v } of sizes) {
+    const typeText = String(typeByR.get(r) || '').toUpperCase()
+    let suffix = ''
+    if (typeText.includes('固态') || typeText.includes('SSD')) suffix = ' SSD'
+    else if (typeText.includes('机械') || typeText.includes('HDD')) suffix = ' HDD'
+    parts.push(`${v}${suffix}`)
+  }
+  return parts.join(' + ').slice(0, 64)
+}
+
+export function extractLvDunHardware(bag: Record<string, Array<{ r: number; v: string }>> | undefined) {
+  const brand = cleanVendorBrand(hwFirst(bag, 20202))
+  const model = cleanModel(hwFirst(bag, 40114), hwFirst(bag, 20205))
+  const serialNo = cleanSerial(hwFirst(bag, 20301), hwFirst(bag, 20201))
+  const cpuSpec = cleanHwCpu(hwFirst(bag, 20101))
+  const memorySpec = cleanHwMemory(
+    hwFirst(bag, 20606),
+    hwPairs(bag, 20602).map((p) => p.v),
+  )
+  const diskSpec = formatHwDiskSummary(bag)
+  const osVersion = cleanHwOs(hwFirst(bag, 40101))
+  const typeCode = hwFirst(bag, 23001)
+  return { brand, model, serialNo, cpuSpec, memorySpec, diskSpec, osVersion, typeCode }
 }
 
 function cleanVendorBrand(raw: string): string {
@@ -884,8 +972,44 @@ export function buildLvDunSyncPlan(
     const usbChanged = hasUsbPolicyData && targetUsbControlStatus !== oldUsbControlStatus
     const printChanged = hasPrintPolicyData && targetPrintControlStatus !== oldPrintControlStatus
 
-    // 如果原本是公用机/未分配人名，且绿盾也没给有效人名，且 USB/打印状态也未变，仅跳过无意义变更
-    if (!userChanged && !deptChanged && !usbChanged && !printChanged) continue
+    const oldDeviceType = String(asset.device_type || '').trim()
+    const hardwareChanges: LvDunHardwareChange[] = []
+    if (oldDeviceType !== 'server') {
+      const bag = snapshot.hw?.[String(comp.id)]
+      const hw = extractLvDunHardware(bag)
+      const pushHardwareChange = (
+        key: LvDunHardwareChange['key'],
+        label: string,
+        oldRaw: unknown,
+        newRaw: string,
+      ) => {
+        const oldValue = String(oldRaw ?? '').trim()
+        const newValue = String(newRaw ?? '').trim()
+        if (!newValue || newValue === oldValue) return
+        hardwareChanges.push({ key, label, oldValue, newValue })
+      }
+
+      const lvDeviceType = hw.typeCode === '1' ? 'laptop' : (hw.typeCode === '2' ? 'desktop' : '')
+      if (lvDeviceType && (oldDeviceType === 'desktop' || oldDeviceType === 'laptop') && oldDeviceType !== lvDeviceType) {
+        pushHardwareChange('deviceType', '类型', oldDeviceType, lvDeviceType)
+        const oldAssetName = String(asset.asset_name || '').trim()
+        if (oldAssetName === '办公台式机' || oldAssetName === '办公笔记本') {
+          const newAssetName = lvDeviceType === 'laptop' ? '办公笔记本' : '办公台式机'
+          if (newAssetName !== oldAssetName) pushHardwareChange('assetName', '名称', oldAssetName, newAssetName)
+        }
+      }
+      pushHardwareChange('brand', '品牌', asset.brand, hw.brand)
+      pushHardwareChange('model', '型号', asset.model, hw.model)
+      pushHardwareChange('serialNo', 'SN', asset.serial_no, hw.serialNo)
+      pushHardwareChange('cpuSpec', 'CPU', asset.cpu_spec, hw.cpuSpec)
+      pushHardwareChange('memorySpec', '内存', asset.memory_spec, hw.memorySpec)
+      pushHardwareChange('diskSpec', '硬盘', asset.disk_spec, hw.diskSpec)
+      pushHardwareChange('osVersion', '系统', asset.os_version, hw.osVersion)
+    }
+    const hardwareChanged = hardwareChanges.length > 0
+
+    // 如果使用人/部门/安全策略/硬件信息均无变化，则跳过无意义变更
+    if (!userChanged && !deptChanged && !usbChanged && !printChanged && !hardwareChanged) continue
 
     updates.push({
       assetId: asset.id,
@@ -908,6 +1032,7 @@ export function buildLvDunSyncPlan(
       newUsbControlStatus: hasUsbPolicyData ? targetUsbControlStatus : oldUsbControlStatus,
       oldPrintControlStatus,
       newPrintControlStatus: hasPrintPolicyData ? targetPrintControlStatus : oldPrintControlStatus,
+      hardwareChanges,
       printCount: Number(asset.print_count || 0),
     })
   }
@@ -945,13 +1070,15 @@ export function buildLvDunSyncPlan(
     const grp = groupById.get(comp.gid)
     const parentGrp = grp ? groupById.get(grp.pid) : undefined
     const bag = snapshot.hw?.[String(comp.id)]
-    const brand = cleanVendorBrand(hwFirst(bag, 20202))
-    const model = cleanModel(hwFirst(bag, 40114), hwFirst(bag, 20205))
-    const serialNo = cleanSerial(hwFirst(bag, 20301), hwFirst(bag, 20201))
-    const cpuSpec = hwFirst(bag, 20101).replace(/\(R\)|\(TM\)|CPU\s+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 100)
-    const memorySpec = hwFirst(bag, 20606).slice(0, 64)
-    const osVersion = hwFirst(bag, 40101).replace(/^Microsoft\s+/i, '').trim().slice(0, 80)
-    const typeCode = hwFirst(bag, 23001)
+    const hw = extractLvDunHardware(bag)
+    const brand = hw.brand
+    const model = hw.model
+    const serialNo = hw.serialNo
+    const cpuSpec = hw.cpuSpec
+    const memorySpec = hw.memorySpec
+    const diskSpec = hw.diskSpec
+    const osVersion = hw.osVersion
+    const typeCode = hw.typeCode
     const isLaptop = typeCode === '1' || /笔记本|laptop|macbook|thinkpad|book/i.test(`${comp.nick} ${model}`)
     const deviceType = isLaptop ? 'laptop' : 'desktop'
     const resolved = resolveLvDunOwner(comp.nick, grp?.name || '', parentGrp?.name || '', wxActiveByName)
@@ -971,7 +1098,7 @@ export function buildLvDunSyncPlan(
       userName: resolved.userName,
       cpuSpec,
       memorySpec,
-      diskSpec: '',
+      diskSpec,
       osVersion,
       ipAddress: String(comp.ip || '').trim().slice(0, 64),
       macAddress: mac,
@@ -1016,7 +1143,7 @@ $sv=(Get-ChildItem "$d0\\soft\\LeaderEIS" -Dir|?{Test-Path "$($_.FullName)\\LdFi
 $en=(Get-ChildItem $sv -Dir|?{Test-Path "$($_.FullName)\\LdServer.exe"}|select -First 1).FullName
 $dc=(Get-ChildItem $sv -Dir|?{Test-Path "$($_.FullName)\\LdData.exe"}|select -First 1).FullName
 $rp="$en\\Repository\\2001-01-01"
-$kp=@(20101,20201,20202,20205,20301,20606,23001,40101,40114)
+$kp=@(20101,20201,20202,20205,20301,20602,20606,20702,20703,23001,40101,40114)
 $hw=@{}
 $g=[Text.Encoding]::GetEncoding(936)
 foreach($f in (Get-ChildItem "$dc\\Repository\\2001-01-01\\assetinfo" -Filter "assetinfo_*.db")){
@@ -1241,7 +1368,7 @@ export async function previewItAssetLvDunSync(event: H3Event) {
       fetchLvDunSnapshotViaSsh(),
       pool.query<RowDataPacket[]>(
         mysqlQueryOptions(
-          `SELECT id, asset_no, asset_name, device_type, brand, model, use_dept, user_userid, user_name, status, ip_address, mac_address, lvdun_id, usb_control_status, print_control_status, print_count, remark
+          `SELECT id, asset_no, asset_name, device_type, brand, model, serial_no, cpu_spec, memory_spec, disk_spec, os_version, use_dept, user_userid, user_name, status, ip_address, mac_address, lvdun_id, usb_control_status, print_control_status, print_count, remark
            FROM tk_it_asset ORDER BY asset_no ASC`,
         ),
       ),
@@ -1307,6 +1434,27 @@ export async function applyItAssetLvDunSync(event: H3Event) {
         const rawPrint = String(item?.newPrintControlStatus ?? '').trim().toLowerCase()
         const newPrintStatus = PRINT_CONTROL_STATUS_SET.has(rawPrint as PrintControlStatus) ? (rawPrint as PrintControlStatus) : null
 
+        const hardwareSets: string[] = []
+        const hardwareParams: unknown[] = []
+        const hardwareChanges = Array.isArray(item?.hardwareChanges) ? item.hardwareChanges : []
+        for (const change of hardwareChanges) {
+          const key = String(change?.key || '')
+          if (key === 'deviceType') {
+            const nextDeviceType = String(change?.newValue ?? '').trim()
+            if (nextDeviceType === 'laptop' || nextDeviceType === 'desktop') {
+              hardwareSets.push('device_type = ?')
+              hardwareParams.push(nextDeviceType)
+            }
+            continue
+          }
+          const spec = HARDWARE_UPDATE_COLUMNS[key]
+          if (!spec) continue
+          const value = nullableLimitedText(change?.newValue, spec.max)
+          if (!value) continue
+          hardwareSets.push(`${spec.column} = ?`)
+          hardwareParams.push(value)
+        }
+
         const [res]: any = await connection.query(
           mysqlQueryOptions(`
             UPDATE tk_it_asset
@@ -1316,12 +1464,13 @@ export async function applyItAssetLvDunSync(event: H3Event) {
                 lvdun_id = COALESCE(lvdun_id, ?),
                 usb_control_status = COALESCE(?, usb_control_status),
                 print_control_status = COALESCE(?, print_control_status),
+                ${hardwareSets.length ? `${hardwareSets.join(',\n                ')},` : ''}
                 updated_by_id = ?,
                 updated_by_name = ?
             WHERE id = ?
             LIMIT 1
           `),
-          [newUserUserid, newUserName, newUseDept, lvdunId, newUsbStatus, newPrintStatus, session.userId, operator, assetId],
+          [newUserUserid, newUserName, newUseDept, lvdunId, newUsbStatus, newPrintStatus, ...hardwareParams, session.userId, operator, assetId],
         )
         if (Number(res?.affectedRows || 0) > 0) updatedCount += 1
       }

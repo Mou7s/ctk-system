@@ -3,6 +3,7 @@ import type { Pool, RowDataPacket } from 'mysql2/promise'
 import { apiError, apiSuccess } from './response'
 import { mysqlQueryOptions } from './mysql'
 import { dataResult, pageRequest, queryPage, tableResult, withReadPermissionSession } from './read'
+import { querySalesPriceTrendOptions } from './sales-price-trend'
 import {
   SAMPLE_PROGRESS_QUERY_PERMISSION,
   computeOnTimeStatus,
@@ -260,7 +261,170 @@ export async function listSampleProgress(event: H3Event) {
 }
 
 export async function sampleProgressOptions(event: H3Event) {
-  return withReadPermissionSession(event, 'SampleProgressOptions', SAMPLE_PROGRESS_QUERY_PERMISSION, async (_, pool) => {
+  return withReadPermissionSession(event, 'SampleProgressOptions', SAMPLE_PROGRESS_QUERY_PERMISSION, async (session, pool) => {
+    const scope = resolveSampleProgressScope(session)
+    const query = getQuery(event) as Query
+    const type = text(query.type).toLowerCase()
+    const keyword = text(query.keyword)
+    const rawLimit = Number(query.limit ?? 50)
+    const limit = Math.min(Math.max(Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50, 1), 100)
+
+    if (type === 'customer') {
+      if (!scope.canViewCustomer) return apiSuccess([])
+      const likeParam = keyword ? `%${keyword}%` : null
+      const sampleWhere = likeParam
+        ? 'WHERE customer_name IS NOT NULL AND TRIM(customer_name) <> \'\' AND (customer_name LIKE ? OR customer_code LIKE ?)'
+        : 'WHERE customer_name IS NOT NULL AND TRIM(customer_name) <> \'\''
+      const sampleParams: unknown[] = likeParam ? [likeParam, likeParam, limit] : [limit]
+      const [sampleRows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
+        SELECT
+          TRIM(customer_name) AS customer_name,
+          MAX(NULLIF(TRIM(customer_code), '')) AS customer_code,
+          MAX(NULLIF(TRIM(country), '')) AS country,
+          MAX(NULLIF(TRIM(customer_type), '')) AS customer_type,
+          COUNT(*) AS freq
+        FROM tk_sample_progress
+        ${sampleWhere}
+        GROUP BY TRIM(customer_name)
+        ORDER BY freq DESC, customer_name ASC
+        LIMIT ?
+      `), sampleParams)
+
+      const merged = new Map<string, { label: string; value: string; customerCode: string; country: string; customerType: string }>()
+      for (const row of sampleRows) {
+        const name = String(row.customer_name || '').trim()
+        if (!name || merged.has(name)) continue
+        merged.set(name, {
+          label: name,
+          value: name,
+          customerCode: String(row.customer_code || '').trim(),
+          country: String(row.country || '').trim(),
+          customerType: String(row.customer_type || '').trim(),
+        })
+      }
+
+      if (merged.size < limit) {
+        try {
+          const remain = limit - merged.size
+          const qWhere = likeParam
+            ? 'WHERE customer_name IS NOT NULL AND TRIM(customer_name) <> \'\' AND customer_name LIKE ?'
+            : 'WHERE customer_name IS NOT NULL AND TRIM(customer_name) <> \'\''
+          const qParams: unknown[] = likeParam ? [likeParam, remain] : [remain]
+          const [quoteRows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
+            SELECT
+              TRIM(customer_name) AS customer_name,
+              MAX(NULLIF(TRIM(country), '')) AS country,
+              MAX(NULLIF(TRIM(customer_style), '')) AS customer_style,
+              COUNT(*) AS freq
+            FROM tk_quotation
+            ${qWhere}
+            GROUP BY TRIM(customer_name)
+            ORDER BY freq DESC, customer_name ASC
+            LIMIT ?
+          `), qParams)
+          for (const row of quoteRows) {
+            const name = String(row.customer_name || '').trim()
+            if (!name || merged.has(name)) continue
+            merged.set(name, {
+              label: name,
+              value: name,
+              customerCode: '',
+              country: String(row.country || '').trim(),
+              customerType: String(row.customer_style || '').trim(),
+            })
+          }
+        } catch {
+          // tk_quotation 表不存在或不可用时仅使用样品表历史客户
+        }
+      }
+
+      return apiSuccess([...merged.values()])
+    }
+
+    if (type === 'material') {
+      const merged = new Map<string, { value: string; label: string; description: string; partNo: string; packageName: string; number: string }>()
+      try {
+        const k3Rows = await querySalesPriceTrendOptions({
+          type: 'material',
+          keyword: keyword || undefined,
+          limit,
+        })
+        for (const item of k3Rows) {
+          const partNo = String(item.name || item.number || '').trim()
+          const number = String(item.number || '').trim()
+          const spec = String(item.specification || '').trim()
+          if (!partNo) continue
+          const dedupKey = `${partNo.toLowerCase()}::${spec.toLowerCase()}`
+          if (merged.has(dedupKey)) continue
+          const descParts = [number && number !== partNo ? number : '', spec].filter(Boolean)
+          merged.set(dedupKey, {
+            value: partNo,
+            label: partNo,
+            description: descParts.join(' · '),
+            partNo,
+            packageName: spec,
+            number,
+          })
+        }
+      } catch {
+        // 金蝶 SQL Server 暂不可用时优雅降级为本地历史样品料号
+      }
+
+      if (merged.size < limit) {
+        const likeParam = keyword ? `%${keyword}%` : null
+        const partWhere = likeParam
+          ? 'WHERE part_no IS NOT NULL AND TRIM(part_no) <> \'\' AND (part_no LIKE ? OR package_name LIKE ?)'
+          : 'WHERE part_no IS NOT NULL AND TRIM(part_no) <> \'\''
+        const partParams: unknown[] = likeParam ? [likeParam, likeParam, limit] : [limit]
+        const [histRows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
+          SELECT
+            TRIM(part_no) AS part_no,
+            MAX(NULLIF(TRIM(package_name), '')) AS package_name,
+            COUNT(*) AS freq
+          FROM tk_sample_progress
+          ${partWhere}
+          GROUP BY TRIM(part_no)
+          ORDER BY freq DESC, part_no ASC
+          LIMIT ?
+        `), partParams)
+        for (const row of histRows) {
+          const partNo = String(row.part_no || '').trim()
+          const pkg = String(row.package_name || '').trim()
+          if (!partNo) continue
+          const dedupKey = `${partNo.toLowerCase()}::${pkg.toLowerCase()}`
+          if (merged.has(dedupKey)) continue
+          merged.set(dedupKey, {
+            value: partNo,
+            label: partNo,
+            description: pkg ? `${pkg} · 历史样单` : '历史样单',
+            partNo,
+            packageName: pkg,
+            number: '',
+          })
+          if (merged.size >= limit) break
+        }
+      }
+
+      return apiSuccess([...merged.values()])
+    }
+
+    if (type === 'package') {
+      const likeParam = keyword ? `%${keyword}%` : null
+      const pkgWhere = likeParam
+        ? 'WHERE package_name IS NOT NULL AND TRIM(package_name) <> \'\' AND package_name LIKE ?'
+        : 'WHERE package_name IS NOT NULL AND TRIM(package_name) <> \'\''
+      const pkgParams: unknown[] = likeParam ? [likeParam, limit] : [limit]
+      const [pkgRows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
+        SELECT TRIM(package_name) AS package_name, COUNT(*) AS freq
+        FROM tk_sample_progress
+        ${pkgWhere}
+        GROUP BY TRIM(package_name)
+        ORDER BY freq DESC, package_name ASC
+        LIMIT ?
+      `), pkgParams)
+      return apiSuccess(pkgRows.map((row) => String(row.package_name || '').trim()).filter(Boolean))
+    }
+
     const [rows] = await pool.query<RowDataPacket[]>(mysqlQueryOptions(`
       SELECT 'salesperson' AS field, TRIM(salesperson) AS value
       FROM tk_sample_progress

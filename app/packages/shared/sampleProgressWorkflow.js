@@ -67,26 +67,26 @@ export const OVERALL_RESULT_OPTIONS = [
   { value: 'NG', label: 'NG（不合格）' },
 ]
 
-export const SAMPLE_FILE_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.zip'
+export const SAMPLE_FILE_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.zip,.rar,.7z'
 export const SAMPLE_FILE_MAX_BYTES = 50 * 1024 * 1024
 
 export const SAMPLE_FILE_KINDS = {
   datasheet: {
     key: 'datasheet',
     label: '规格书原件',
-    hint: '可能包含客户名称/Logo，仅客户可见角色可访问',
+    hint: '支持直接上传公司绿盾加密原件（无需先走解密审批）；可能包含客户名称/Logo，仅客户可见角色可访问',
     requiresCustomerScope: true,
   },
   datasheet_sanitized: {
     key: 'datasheet_sanitized',
     label: '脱敏规格书',
-    hint: '去除客户标识后的版本，供外协采购与质检下载',
+    hint: '去除客户名称/Logo 后的版本（非绿盾解密），供外协采购与质检下载',
     requiresCustomerScope: false,
   },
   qc_report: {
     key: 'qc_report',
     label: '质检报告',
-    hint: '表格4 检测附件（支持 PDF / 图片 / Office / ZIP，≤50MB）',
+    hint: '表格4 检测附件（支持 PDF / 图片 / Office / 压缩包，≤50MB）',
     requiresCustomerScope: false,
   },
 }
@@ -587,4 +587,124 @@ export function extractDownloadFilename(contentDisposition, fallback = 'download
   }
   const plainMatch = /filename="?([^";]+)"?/i.exec(raw)
   return plainMatch?.[1]?.trim() || fallback
+}
+
+function normalizeBatchPasteDate(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  const m = /(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/.exec(s)
+  if (!m) return ''
+  const normalized = `${m[1]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`
+  return parseYmdUtcMs(normalized) != null ? normalized : ''
+}
+
+const BATCH_PASTE_HEADER_MAP = {
+  partno: 'partNo',
+  ctkpartno: 'partNo',
+  产品型号: 'partNo',
+  型号: 'partNo',
+  料号: 'partNo',
+  封装: 'packageName',
+  package: 'packageName',
+  数量: 'quantity',
+  qty: 'quantity',
+  单位: 'unit',
+  unit: 'unit',
+  产品应用: 'productApplication',
+  应用: 'productApplication',
+  application: 'productApplication',
+  其他: 'otherSpec',
+  其他要求: 'otherSpec',
+  芯片尺寸: 'otherSpec',
+  交期: 'sampleRequiredDate',
+  交期要求: 'sampleRequiredDate',
+  交期要求日期: 'sampleRequiredDate',
+  样品需求日: 'sampleRequiredDate',
+  规格书: 'datasheet',
+  datasheet: 'datasheet',
+  备注: 'remark',
+  remark: 'remark',
+  来源: 'sampleSource',
+  样单来源: 'sampleSource',
+}
+
+const BATCH_PASTE_DEFAULT_ORDER = [
+  'partNo',
+  'packageName',
+  'quantity',
+  'unit',
+  'productApplication',
+  'otherSpec',
+  'sampleRequiredDate',
+  'datasheet',
+]
+
+function normalizePastedSource(raw) {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (!s) return ''
+  if (s === 'inhouse' || s.includes('自产') || s.includes('自制')) return 'inhouse'
+  if (s === 'outsource' || s.includes('外协') || s.includes('外购')) return 'outsource'
+  return ''
+}
+
+/**
+ * 解析从 Excel/表格复制的制表符多行文本为批量新建样单的明细行。
+ * - 自动识别首行是否为表头（含 型号/封装/数量 等关键词），若为表头按表头列映射；
+ * - 否则按默认列顺序映射：[产品型号, 封装, 数量, 单位, 产品应用, 其他要求, 交期要求, 规格书]。
+ */
+export function parseSampleBatchPasteText(rawText, defaults = {}) {
+  const text = String(rawText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const rawLines = text
+    .split('\n')
+    .map((line) => line.split('\t').map((cell) => cell.trim()))
+    .filter((cells) => cells.some(Boolean))
+
+  if (!rawLines.length) return []
+
+  const firstLineMapped = rawLines[0].map((cell) => {
+    const key = cell.toLowerCase().replace(/[\s()（）_/-]+/g, '')
+    return BATCH_PASTE_HEADER_MAP[key] || null
+  })
+  const matchedHeaderCount = firstLineMapped.filter(Boolean).length
+  const hasHeader = matchedHeaderCount >= 2 && firstLineMapped.includes('partNo')
+  const columnKeys = hasHeader ? firstLineMapped : BATCH_PASTE_DEFAULT_ORDER
+  const dataLines = hasHeader ? rawLines.slice(1) : rawLines
+
+  const defaultSource = defaults.sampleSource || ''
+  const defaultUnit = defaults.unit || 'PCS'
+  const defaultRequiredDate = defaults.sampleRequiredDate || ''
+
+  return dataLines
+    .map((cells) => {
+      const row = {
+        sampleSource: defaultSource,
+        partNo: '',
+        packageName: '',
+        quantity: '',
+        unit: defaultUnit,
+        productApplication: '',
+        otherSpec: '',
+        sampleRequiredDate: defaultRequiredDate,
+        datasheet: '',
+        datasheetName: '',
+        datasheetPath: '',
+        remark: '',
+      }
+      columnKeys.forEach((fieldKey, idx) => {
+        if (!fieldKey) return
+        const val = cells[idx] ?? ''
+        if (!val) return
+        if (fieldKey === 'sampleRequiredDate') {
+          const d = normalizeBatchPasteDate(val)
+          if (d) row.sampleRequiredDate = d
+        } else if (fieldKey === 'sampleSource') {
+          const src = normalizePastedSource(val)
+          if (src) row.sampleSource = src
+        } else {
+          row[fieldKey] = val
+        }
+      })
+      return row
+    })
+    .filter((row) => row.partNo || row.packageName || row.quantity || row.productApplication || row.datasheet)
 }
