@@ -52,12 +52,10 @@
               <template v-if="canViewCustomer">
                 <UFormField label="客户名称" class="text-xs">
                   <UInputMenu
-                    :model-value="header.customerName"
+                    v-model="header.customerName"
                     v-model:search-term="customerSearchTerm"
-                    :items="customerOptions"
+                    :items="customerNameItems"
                     :loading="customerOptionsLoading"
-                    value-key="value"
-                    label-key="label"
                     mode="autocomplete"
                     create-item="always"
                     open-on-focus
@@ -65,8 +63,11 @@
                     class="w-full"
                     size="xs"
                     :ui="{ content: 'z-[10000] max-h-60' }"
+                    :open="headerMenuOpen.customer"
+                    @update:open="(v) => handleHeaderMenuOpen('customer', v)"
                     @update:model-value="handleCustomerSelect"
                     @create="handleCustomerCreate"
+                    @blur="handleCustomerBlur"
                   />
                 </UFormField>
                 <UFormField label="客户编号" class="text-xs">
@@ -95,7 +96,9 @@
                   class="w-full"
                   size="xs"
                   :ui="{ content: 'z-[10000] max-h-60' }"
-                  @create="(val) => { header.country = val }"
+                  :open="headerMenuOpen.country"
+                  @update:open="(v) => handleHeaderMenuOpen('country', v)"
+                  @create="handleCountryCreate"
                 />
               </UFormField>
 
@@ -309,18 +312,18 @@
                       }"
                       :style="{ width: `${col.size}px`, minWidth: `${col.size}px`, maxWidth: `${col.size}px` }"
                     >
-                      <!-- 产品型号：金蝶物料 + 历史型号下拉联想，选中自动回填封装 -->
+                      <!-- 产品型号：金蝶物料 + 历史型号下拉联想，选中自动回填封装（与报价单同款自由输入+失焦落值） -->
                       <template v-if="col.prop === 'partNo'">
                         <UInputMenu
                           :ref="(el) => setCellRef(el, rowIndex, colIndex)"
                           :model-value="row.partNo"
-                          :items="materialOptions"
+                          :items="getPartNoMenuItems(row.partNo)"
                           :loading="materialOptionsLoading"
                           value-key="value"
                           label-key="label"
                           description-key="description"
                           :filter-fields="['label', 'value', 'partNo', 'number', 'packageName', 'description']"
-                          mode="combobox"
+                          mode="autocomplete"
                           size="xs"
                           variant="none"
                           create-item="always"
@@ -333,7 +336,10 @@
                             itemLabel: 'font-mono text-xs',
                             itemDescription: 'text-[11px] text-muted truncate',
                           }"
+                          :open="isCellMenuOpen(rowIndex, 'partNo')"
+                          @update:open="(v) => handleCellMenuOpen(rowIndex, 'partNo', v)"
                           @update:search-term="handleMaterialSearch"
+                          @blur="(e) => handlePartNoBlur(rowIndex, e)"
                           @update:model-value="(val) => handlePartNoSelect(rowIndex, val)"
                           @create="(val) => handlePartNoCreate(rowIndex, val)"
                           @focus="handlePartNoFocus(rowIndex, colIndex)"
@@ -342,7 +348,7 @@
                         />
                       </template>
 
-                      <!-- 封装：历史与常用封装下拉，支持自由输入 -->
+                      <!-- 封装：历史与常用封装下拉，支持自由输入+失焦落值 -->
                       <template v-else-if="col.prop === 'packageName'">
                         <UInputMenu
                           :ref="(el) => setCellRef(el, rowIndex, colIndex)"
@@ -352,13 +358,18 @@
                           size="xs"
                           variant="none"
                           create-item="always"
+                          open-on-click
                           open-on-focus
                           placeholder="封装"
                           class="w-full rounded text-xs font-normal transition-all hover:bg-muted/20 focus:bg-elevated focus-visible:ring-1 focus-visible:ring-primary"
                           :ui="{ content: 'z-[10000] max-h-60' }"
-                          @update:model-value="(val) => updateCell(rowIndex, 'packageName', val)"
-                          @create="(val) => updateCell(rowIndex, 'packageName', val)"
-                          @focus="focusCell(rowIndex, colIndex)"
+                          :open="isCellMenuOpen(rowIndex, 'packageName')"
+                          @update:open="(v) => handleCellMenuOpen(rowIndex, 'packageName', v)"
+                          @input="(e) => handlePackageInput(rowIndex, e)"
+                          @blur="(e) => handlePackageBlur(rowIndex, e)"
+                          @update:model-value="(val) => handlePackageSelect(rowIndex, val)"
+                          @create="(val) => handlePackageCreate(rowIndex, val)"
+                          @focus="handlePackageFocus(rowIndex, colIndex)"
                           @paste="(e) => handleCellPaste(e, rowIndex, colIndex)"
                           @keydown.enter.prevent="handleEnterKey(rowIndex, colIndex)"
                         />
@@ -702,8 +713,18 @@ const validationBanner = ref('')
 const rowErrors = ref({})
 
 // 客户、国家、物料、封装远程/本地联想选项
+const headerMenuOpen = reactive({ customer: false, country: false })
+const cellOpenMenuKey = ref('')
+
 const customerSearchTerm = ref('')
 const customerOptions = ref([])
+const customerNameItems = computed(() => {
+  const names = customerOptions.value.map((item) => item.label || item.value).filter(Boolean)
+  if (header.customerName && !names.includes(header.customerName)) {
+    return [header.customerName, ...names]
+  }
+  return names
+})
 const customerOptionsLoading = ref(false)
 let customerSearchTimer = null
 
@@ -715,6 +736,23 @@ let materialSearchTimer = null
 let lastMaterialQuery = null
 
 const packageOptions = ref([...COMMON_PACKAGES])
+
+function handleHeaderMenuOpen(field, isOpen) {
+  headerMenuOpen[field] = isOpen
+  if (isOpen && field === 'customer') {
+    void fetchCustomerOptions(customerSearchTerm.value.trim())
+  }
+}
+
+function isCellMenuOpen(rowIdx, prop) {
+  return cellOpenMenuKey.value === `${rowIdx}-${prop}`
+}
+
+function handleCellMenuOpen(rowIdx, prop, isOpen) {
+  const key = `${rowIdx}-${prop}`
+  if (isOpen) cellOpenMenuKey.value = key
+  else if (cellOpenMenuKey.value === key) cellOpenMenuKey.value = ''
+}
 
 const rowFileInputRef = ref(null)
 const uploadingRowUid = ref(null)
@@ -848,6 +886,7 @@ watch(customerSearchTerm, (kw) => {
 function handleCustomerSelect(val) {
   const name = typeof val === 'string' ? val : String(val?.value || val?.label || '')
   header.customerName = name
+  headerMenuOpen.customer = false
   const matched = customerOptions.value.find((item) => item.value === name || item.label === name)
   if (matched) {
     if (!header.customerCode && matched.customerCode) header.customerCode = matched.customerCode
@@ -858,6 +897,22 @@ function handleCustomerSelect(val) {
 
 function handleCustomerCreate(val) {
   header.customerName = String(val || '').trim()
+  headerMenuOpen.customer = false
+}
+
+function handleCustomerBlur(e) {
+  const raw = e?.target?.value
+  if (typeof raw === 'string') {
+    const clean = raw.trim()
+    if (clean !== header.customerName) {
+      header.customerName = clean
+    }
+  }
+}
+
+function handleCountryCreate(val) {
+  header.country = String(val || '').trim()
+  headerMenuOpen.country = false
 }
 
 function handleMaterialSearch(kw) {
@@ -869,9 +924,18 @@ function handleMaterialSearch(kw) {
 
 function handlePartNoFocus(rowIdx, colIdx) {
   focusCell(rowIdx, colIdx)
+  cellOpenMenuKey.value = `${rowIdx}-partNo`
   if (!materialOptions.value.length) {
     fetchMaterialOptions(rows.value[rowIdx]?.partNo || '')
   }
+}
+
+function getPartNoMenuItems(currentPartNo) {
+  const val = String(currentPartNo || '').trim()
+  if (!val) return materialOptions.value
+  const exists = materialOptions.value.some((item) => item.value === val || item.partNo === val)
+  if (exists) return materialOptions.value
+  return [{ value: val, label: val, description: '自定义型号', partNo: val, packageName: '', number: '' }, ...materialOptions.value]
 }
 
 function handlePartNoSelect(rowIdx, val) {
@@ -880,6 +944,7 @@ function handlePartNoSelect(rowIdx, val) {
   const partNo = typeof val === 'string' ? val : String(val?.partNo || val?.value || val?.label || '')
   pushUndoSnapshot()
   row.partNo = partNo
+  cellOpenMenuKey.value = ''
   clearRowError(row._uid, 'partNo')
   const matched = materialOptions.value.find((item) => item.value === partNo || item.partNo === partNo)
   if (matched?.packageName && !row.packageName) {
@@ -888,7 +953,57 @@ function handlePartNoSelect(rowIdx, val) {
 }
 
 function handlePartNoCreate(rowIdx, val) {
-  updateCell(rowIdx, 'partNo', String(val || '').trim())
+  const clean = String(val || '').trim()
+  updateCell(rowIdx, 'partNo', clean)
+  cellOpenMenuKey.value = ''
+}
+
+function handlePartNoBlur(rowIdx, e) {
+  const raw = e?.target?.value
+  if (typeof raw === 'string') {
+    const clean = raw.trim()
+    const row = rows.value[rowIdx]
+    if (row && clean !== String(row.partNo || '')) {
+      updateCell(rowIdx, 'partNo', clean)
+    }
+  }
+}
+
+function handlePackageFocus(rowIdx, colIdx) {
+  focusCell(rowIdx, colIdx)
+  cellOpenMenuKey.value = `${rowIdx}-packageName`
+}
+
+function handlePackageInput(rowIdx, e) {
+  const raw = e?.target?.value
+  if (typeof raw === 'string') {
+    const row = rows.value[rowIdx]
+    if (row && raw !== String(row.packageName || '')) {
+      row.packageName = raw
+      clearRowError(row._uid, 'packageName')
+    }
+  }
+}
+
+function handlePackageBlur(rowIdx, e) {
+  const raw = e?.target?.value
+  if (typeof raw === 'string') {
+    const clean = raw.trim()
+    const row = rows.value[rowIdx]
+    if (row && clean !== String(row.packageName || '')) {
+      updateCell(rowIdx, 'packageName', clean)
+    }
+  }
+}
+
+function handlePackageSelect(rowIdx, val) {
+  updateCell(rowIdx, 'packageName', String(val || '').trim())
+  cellOpenMenuKey.value = ''
+}
+
+function handlePackageCreate(rowIdx, val) {
+  updateCell(rowIdx, 'packageName', String(val || '').trim())
+  cellOpenMenuKey.value = ''
 }
 
 function resetState() {
@@ -901,6 +1016,9 @@ function resetState() {
   redoStack.value = []
   customerSearchTerm.value = ''
   countrySearchTerm.value = ''
+  cellOpenMenuKey.value = ''
+  headerMenuOpen.customer = false
+  headerMenuOpen.country = false
   lastMaterialQuery = null
   header.sampleSource = 'outsource'
   header.sampleRequiredDate = ''
