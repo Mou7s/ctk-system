@@ -3,6 +3,7 @@
     class="sample-progress-grid-host h-full min-h-0 w-full overflow-hidden"
     @mousedown.capture="handleMouseDown"
     @mouseup.capture="handleMouseUp"
+    @dblclick.capture="handleDoubleClick"
     @paste.capture="handleNativePaste"
     @wheel.capture="handleWheel"
   >
@@ -13,9 +14,9 @@
       :columns="columns"
       :column-types="columnTypes"
       :range="true"
-      :use-clipboard="{ rangeFill: true }"
+      :use-clipboard="viewOnly ? false : { rangeFill: true }"
       :apply-on-close="true"
-      :readonly="readonly"
+      :readonly="readonly || viewOnly"
       :row-headers="true"
       :resize="false"
       :can-move-columns="false"
@@ -107,6 +108,7 @@ const props = defineProps({
   rows: { type: Array, default: () => [] },
   fields: { type: Array, default: () => [] },
   readonly: { type: Boolean, default: false },
+  viewOnly: { type: Boolean, default: false },
   canEditRow: { type: Function, default: () => true },
   canRemove: { type: Boolean, default: false },
   groups: { type: Array, default: () => [] },
@@ -150,6 +152,15 @@ function actionButton(label, title, action, model, className = '') {
 }
 
 function renderActions(_createElement, { model }) {
+  if (props.viewOnly) {
+    const children = [
+      actionButton('办理', '打开流程办理抽屉', 'detail', model, 'is-primary'),
+    ]
+    if (props.canRemove && model?.id != null) {
+      children.push(actionButton('删除', '删除记录', 'delete', model, 'is-danger'))
+    }
+    return revoH('div', { class: 'sample-grid-actions' }, children)
+  }
   const state = model?.__localState || 'saved'
   const children = [revoH('span', { class: `sample-grid-state is-${state}` }, stateLabels[state] || state)]
   if (state === 'error') children.push(actionButton('重试', '重试保存', 'retry', model))
@@ -212,9 +223,21 @@ const groupNameByKey = computed(() => {
   return map
 })
 
-const groupColorByName = computed(() => {
+const LEGACY_COLOR_TO_TONE = {
+  '#f1f5f9': 'slate',
+  '#eef2ff': 'indigo',
+  '#ecfdf5': 'emerald',
+  '#fff1f2': 'rose',
+  '#fffbeb': 'amber',
+  '#fef9c3': 'amber',
+}
+
+const groupToneByName = computed(() => {
   const map = {}
-  for (const group of props.groups || []) map[group.name] = group.color || ''
+  for (const group of props.groups || []) {
+    const legacy = String(group.color || '').trim().toLowerCase()
+    map[group.name] = group.tone || LEGACY_COLOR_TO_TONE[legacy] || 'slate'
+  }
   return map
 })
 
@@ -350,10 +373,10 @@ function buildLeafColumn(field) {
     minSize,
     maxSize,
     columnTemplate: (h, data) => renderLeafHeader(h, data),
-    readonly: ({ model }) => props.readonly || !props.canEditRow(model),
-    ...(field.type === 'date' ? { editor: SampleProgressDateEditor } : {}),
-    ...(field.type === 'number' ? { editor: SampleProgressNumberEditor } : {}),
-    ...(field.type === 'select' && selectReady.value
+    readonly: ({ model }) => props.readonly || props.viewOnly || !props.canEditRow(model),
+    ...(!props.viewOnly && field.type === 'date' ? { editor: SampleProgressDateEditor } : {}),
+    ...(!props.viewOnly && field.type === 'number' ? { editor: SampleProgressNumberEditor } : {}),
+    ...(!props.viewOnly && field.type === 'select' && selectReady.value
       ? {
           columnType: 'select',
           source: [...baseItems, ...historicalItems],
@@ -362,7 +385,11 @@ function buildLeafColumn(field) {
           hasFilter: false,
           appendTo: 'body',
         }
-      : {}),
+      : field.type === 'select'
+        ? {
+            cellTemplate: (_h, { model }) => resolveSampleProgressDisplayText(field, model?.[field.key]),
+          }
+        : {}),
     cellProperties: ({ model }) => {
       const displayText = resolveSampleProgressDisplayText(field, model?.[field.key])
       return {
@@ -388,13 +415,12 @@ const columns = computed(() => {
     } else if (currentGroup && currentGroup.name === name) {
       currentGroup.children.push(leaf)
     } else {
-      const color = groupColorByName.value[name] || ''
+      const tone = groupToneByName.value[name] || 'slate'
       currentGroup = {
         name,
         children: [leaf],
         columnTemplate: (h) => h('div', {
-          class: 'sample-grid-band',
-          style: { backgroundColor: color },
+          class: `sample-grid-band is-tone-${tone}`,
         }, name),
       }
       result.push(currentGroup)
@@ -402,9 +428,9 @@ const columns = computed(() => {
   }
   result.push({
     prop: '__localState',
-    name: '保存状态 / 操作',
-    size: 120,
-    minSize: 105,
+    name: props.viewOnly ? '操作' : '保存状态 / 操作',
+    size: props.viewOnly ? 96 : 120,
+    minSize: props.viewOnly ? 86 : 105,
     maxSize: 160,
     readonly: true,
     pin: 'colPinEnd',
@@ -597,8 +623,18 @@ async function emitMatrixPaste({ event, text, detail, clipboardEvent }) {
   emit('paste', { event, detail, text, startCell, clipboardEvent })
 }
 
+function handleDoubleClick(event) {
+  if (!props.viewOnly) return
+  const cell = event.composedPath?.().find((element) => element?.classList?.contains('rgCell')) || null
+  if (!cell) return
+  const rowIndex = Number(cell.getAttribute?.('data-rgRow') ?? cell.dataset?.rgRow ?? lastFocusedCell.value?.row)
+  if (!Number.isInteger(rowIndex) || rowIndex < 0) return
+  const row = filteredRows.value[rowIndex]
+  if (row) emit('action', { action: 'detail', row })
+}
+
 async function handleNativePaste(event) {
-  if (props.readonly) return
+  if (props.readonly || props.viewOnly) return
   const text = normalizeQuotationClipboardText(event.clipboardData?.getData('text/plain'))
   const html = String(event.clipboardData?.getData('text/html') || '')
   if (!isQuotationMultiCellPaste(text, /<table[\s>]/i.test(html))) return
@@ -688,7 +724,7 @@ defineExpose({
 }
 
 :deep(revogr-header .header-rgRow.group) {
-  height: 28px;
+  height: 30px;
   line-height: 28px;
 }
 
@@ -698,12 +734,95 @@ defineExpose({
   justify-content: center;
   height: 100%;
   width: 100%;
+  padding: 0 8px;
   font-weight: 600;
   font-size: 12px;
-  color: #374151;
+  letter-spacing: 0.02em;
+  color: #334155;
+  background: #f1f5f9;
+  border-top: 2px solid #94a3b8;
+  border-bottom: 1px solid #cbd5e1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:deep(.sample-grid-band.is-tone-slate) {
+  color: #334155;
+  background: #f1f5f9;
+  border-top-color: #64748b;
+  border-bottom-color: #cbd5e1;
+}
+
+:deep(.sample-grid-band.is-tone-indigo) {
+  color: #3730a3;
+  background: #eef2ff;
+  border-top-color: #6366f1;
+  border-bottom-color: #c7d2fe;
+}
+
+:deep(.sample-grid-band.is-tone-emerald) {
+  color: #065f46;
+  background: #ecfdf5;
+  border-top-color: #10b981;
+  border-bottom-color: #a7f3d0;
+}
+
+:deep(.sample-grid-band.is-tone-rose) {
+  color: #9f1239;
+  background: #fff1f2;
+  border-top-color: #f43f5e;
+  border-bottom-color: #fecdd3;
+}
+
+:deep(.sample-grid-band.is-tone-amber) {
+  color: #92400e;
+  background: #fffbeb;
+  border-top-color: #f59e0b;
+  border-bottom-color: #fde68a;
+}
+
+/* 深色模式：分组表头改用低眩光深色半透明色带 + 顶部语义强调线，消除白色刺眼块 */
+:global(html.dark .sample-grid-band) {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.12);
+  border-top-color: #64748b;
+  border-bottom-color: rgba(148, 163, 184, 0.22);
+}
+
+:global(html.dark .sample-grid-band.is-tone-slate) {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.14);
+  border-top-color: #94a3b8;
+  border-bottom-color: rgba(148, 163, 184, 0.24);
+}
+
+:global(html.dark .sample-grid-band.is-tone-indigo) {
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.18);
+  border-top-color: #818cf8;
+  border-bottom-color: rgba(129, 140, 248, 0.28);
+}
+
+:global(html.dark .sample-grid-band.is-tone-emerald) {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.16);
+  border-top-color: #34d399;
+  border-bottom-color: rgba(52, 211, 153, 0.26);
+}
+
+:global(html.dark .sample-grid-band.is-tone-rose) {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.16);
+  border-top-color: #fb7185;
+  border-bottom-color: rgba(251, 113, 133, 0.26);
+}
+
+:global(html.dark .sample-grid-band.is-tone-amber) {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+  border-top-color: #fbbf24;
+  border-bottom-color: rgba(251, 191, 36, 0.26);
 }
 
 :deep(.sample-grid-header-content) {
@@ -797,8 +916,22 @@ defineExpose({
   background: transparent;
   color: var(--ui-primary);
   cursor: pointer;
-  font-size: 11px;
-  padding: 2px 4px;
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+:global(.sample-grid-action-button.is-primary) {
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  font-weight: 500;
+  padding: 2px 8px;
+}
+
+:global(.sample-grid-action-button.is-primary:hover) {
+  background: rgba(37, 99, 235, 0.18);
+  text-decoration: none;
 }
 
 :global(.sample-grid-action-button.is-danger) { color: #dc2626; }
@@ -944,5 +1077,44 @@ defineExpose({
 :global(html.dark .sample-grid-filter-button.is-active) {
   color: #93c5fd;
   background: rgba(96, 165, 250, 0.18);
+}
+
+/* 深色模式：保存状态胶囊与危险操作按钮高对比度适配（>=4.5:1） */
+:global(html.dark .sample-grid-state) {
+  background: rgba(148, 163, 184, 0.14);
+}
+
+:global(html.dark .sample-grid-state.is-saved) {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+:global(html.dark .sample-grid-state.is-dirty),
+:global(html.dark .sample-grid-state.is-draft) {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+:global(html.dark .sample-grid-state.is-saving) {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+:global(html.dark .sample-grid-state.is-error) {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.16);
+}
+
+:global(html.dark .sample-grid-action-button.is-primary) {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+:global(html.dark .sample-grid-action-button.is-primary:hover) {
+  background: rgba(59, 130, 246, 0.28);
+}
+
+:global(html.dark .sample-grid-action-button.is-danger) {
+  color: #f87171;
 }
 </style>

@@ -2,7 +2,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { getQuery, readMultipartFormData, setHeader, sendStream, type H3Event } from 'h3'
+import { getQuery, readMultipartFormData, setHeader, setResponseStatus, sendStream, type H3Event } from 'h3'
 import { getNitroServerConfig } from './runtime'
 import { apiError, apiSuccess } from './response'
 import { getAuthSession } from './auth'
@@ -14,13 +14,32 @@ function profileRoot() {
   return resolve(getNitroServerConfig().profilePath)
 }
 
+function isPrivateProfilePath(pathText: string): boolean {
+  const check = (input: string) => input
+    .replaceAll('\\', '/')
+    .toLowerCase()
+    .split('/')
+    .some((segment) => segment === 'private')
+  if (check(pathText)) return true
+  try {
+    const decoded = decodeURIComponent(pathText)
+    if (decoded !== pathText && check(decoded)) return true
+  } catch {
+    return true
+  }
+  return false
+}
+
 function safeFile(root: string, value: unknown): string | null {
   const raw = String(value ?? '').trim().replaceAll('\\', '/')
   if (!raw || raw.includes('\0') || raw.split('/').some((part) => part === '..')) return null
+  if (isPrivateProfilePath(raw)) return null
   const withoutPrefix = raw.replace(/^\/?profile\//i, '').replace(/^\//, '')
   const file = resolve(root, withoutPrefix)
   const rel = relative(root, file)
-  return rel && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel) ? file : null
+  if (!rel || rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(rel)) return null
+  if (isPrivateProfilePath(rel)) return null
+  return file
 }
 
 function filenameOf(value: unknown) {
@@ -91,7 +110,12 @@ function existsAsFile(file: string): boolean {
 export async function downloadCommonFile(event: H3Event) {
   const authenticated = await getAuthSession(event)
   if (!authenticated) return apiError('登录状态已过期', 401)
-  const file = safeFile(profileRoot(), (getQuery(event) as Record<string, unknown>).fileName)
+  const rawFileName = (getQuery(event) as Record<string, unknown>).fileName
+  if (isPrivateProfilePath(String(rawFileName ?? ''))) {
+    setResponseStatus(event, 403)
+    return apiError('禁止直接访问私有资源', 403)
+  }
+  const file = safeFile(profileRoot(), rawFileName)
   if (!file) return apiError('文件名称非法，不允许下载')
   if (!existsAsFile(file)) return apiError('文件不存在', 404)
   try {
@@ -108,6 +132,10 @@ export async function downloadResource(event: H3Event) {
   const authenticated = await getAuthSession(event)
   if (!authenticated) return apiError('登录状态已过期', 401)
   const resource = String((getQuery(event) as Record<string, unknown>).resource || '')
+  if (isPrivateProfilePath(resource)) {
+    setResponseStatus(event, 403)
+    return apiError('禁止直接访问私有资源', 403)
+  }
   const value = resource.replace(/^\/profile\//i, '')
   const file = safeFile(profileRoot(), value)
   if (!file) return apiError('资源文件非法，不允许下载')

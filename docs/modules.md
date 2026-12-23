@@ -51,7 +51,7 @@ flowchart LR
 | 内贸销售报价单 | `/tk_custom/domesticQuotation` | 面向内贸口径的简化报价单维护、三级审批流（初审 → 二审 → 终审）、可视化审批步骤条、**全链路修改与审批留痕**（与外贸共享留痕组件，按 元/PCS 换算展示行内价格演进轨迹）、单位换算、月度汇总推送与 Excel 导出 | MySQL、企业微信通知 |
 | 销售价格走势 | `/tk_custom/salesPriceTrend` | 按客户/物料追踪历史报价与成交价格波动曲线 | MySQL、K3 SQL Server、ECharts |
 | 客户逾期应收 | `/tk_custom/customerOverdueAr` | 逾期应收账款查询、账龄分析、业务备注维护与定时催收提醒 | K3 SQL Server、MySQL、企业微信通知 |
-| 客户样品进度 | `/tk_custom/sampleProgress` | 客户打样全流程进度跟踪、表格化行内编辑与状态导出 | MySQL |
+| 客户样品进度 | `/tk_custom/sampleProgress` | 只读查看台账 + 四表视角（业务申请 / 外协采购 / 跟单控制 / 质检反馈）+ 流程抽屉统一办理；支持自产/外协分流、采购与质检端客户信息（名称/编号/原版规格书）全链路脱敏、私有附件鉴权上传下载（原版/脱敏规格书与质检报告）、准时交付与综合结果自动计算、NG 返工多轮留痕（`tk_sample_progress_round`）及企业微信按角色/单据业务员精准提醒 | MySQL、企业微信通知 |
 | 销售交期预警 | `/tk_custom/deliveryAlert` | 临期/超期销售订单自动筛查、风险分级展示、定时推送与报表导出（支持角色级权限控制） | K3 SQL Server、MySQL、企业微信通知 |
 
 ---
