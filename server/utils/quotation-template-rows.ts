@@ -45,11 +45,15 @@ export function resizeDomesticDetailRows(
   return { sheetXml, offset }
 }
 
-export function syncQuotationPrintArea(files: Record<string, Uint8Array>, sheetXml: string): void {
+export function syncQuotationPrintArea(files: Record<string, Uint8Array>, sheetXml: string, headerRow?: number): void {
   const lastRow = Number(/<dimension\b[^>]*ref="[A-Z]+\d+:[A-Z]+(\d+)"/u.exec(sheetXml)?.[1] || 0)
   const bytes = files['xl/workbook.xml']
   if (!bytes || !lastRow) return
-  const xml = new TextDecoder().decode(bytes).replace(/(<definedName\b[^>]*name="_xlnm.Print_Area"[^>]*>)([\s\S]*?)(<\/definedName>)/u,
+  let xml = new TextDecoder().decode(bytes).replace(/(<definedName\b[^>]*name="_xlnm.Print_Area"[^>]*>)([\s\S]*?)(<\/definedName>)/u,
     (_all, open, area, close) => `${open}${area.replace(/(\$[A-Z]+\$)(\d+)$/u, (_ref: string, col: string) => `${col}${lastRow}`)}${close}`)
+  if (headerRow) {
+    xml = xml.replace(/(<definedName\b[^>]*name="_xlnm.Print_Titles"[^>]*>[^<]*!)\$\d+:\$\d+(<\/definedName>)/u,
+      (_all, prefix, suffix) => `${prefix}$${headerRow}:$${headerRow}${suffix}`)
+  }
   files['xl/workbook.xml'] = new TextEncoder().encode(xml)
 }

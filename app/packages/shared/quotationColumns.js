@@ -1,4 +1,4 @@
-// 报价单 Excel 表头 → 字段列的映射规则（2026-09-17 标准报价单模板，A..U 共 21 列）。
+// 报价单 Excel 表头 → 字段列的映射规则（外贸模板 A..P 共 16 列）。
 // 单位列已取消：数量一律按 kpcs 计（DEFAULT_QUOTATION_UNIT），上传件里的单位列会被忽略。
 // 必须与 server/utils/quotation-parser.ts 的 detectColumnMapping 保持一致：
 // 上传预览用本模块，入库用服务端解析器，两边分叉会出现「预览的客户 ≠ 入库的客户」。
@@ -35,7 +35,7 @@ const DEFAULT_MAPPING = {
   remark: -1,
 }
 
-const CURRENT_QUOTATION_TEMPLATE_HEADERS = [
+const BILINGUAL_QUOTATION_TEMPLATE_HEADERS = [
   'S/N\n序号',
   'Material Code\n物料编码',
   'Material Name\n物料名称',
@@ -54,20 +54,36 @@ const CURRENT_QUOTATION_TEMPLATE_HEADERS = [
   'Remark\n备注',
 ]
 
-const DEFAULT_MIN_COLUMNS = CURRENT_QUOTATION_TEMPLATE_HEADERS.length
+const COMPACT_QUOTATION_TEMPLATE_HEADERS = BILINGUAL_QUOTATION_TEMPLATE_HEADERS.map(
+  (label) => label === 'SPQ/Reel\n(pcs)' ? 'SPQ/Reel (pcs)' : label.split('\n')[0],
+)
+
+const DEFAULT_MIN_COLUMNS = BILINGUAL_QUOTATION_TEMPLATE_HEADERS.length
 
 function normalizeHeader(value) {
   return String(value ?? '').replace(/\s+/gu, '').toLowerCase()
 }
 
-export function isCurrentQuotationTemplateHeader(header) {
+function matchesTemplateHeader(header, expectedHeaders) {
   return Array.isArray(header)
-    && header.length === CURRENT_QUOTATION_TEMPLATE_HEADERS.length
-    && CURRENT_QUOTATION_TEMPLATE_HEADERS.every((expected, index) => normalizeHeader(header[index]) === normalizeHeader(expected))
+    && header.length === expectedHeaders.length
+    && expectedHeaders.every((expected, index) => normalizeHeader(header[index]) === normalizeHeader(expected))
+}
+
+export function isCurrentQuotationTemplateHeader(header) {
+  return matchesTemplateHeader(header, COMPACT_QUOTATION_TEMPLATE_HEADERS)
+    || matchesTemplateHeader(header, BILINGUAL_QUOTATION_TEMPLATE_HEADERS)
+}
+
+// 紧凑版第 5 行是英文表头，上一版第 6 行是双语表头。两种布局都须逐列校验。
+export function quotationTemplateHeaderIndex(matrix) {
+  if (matchesTemplateHeader(matrix[4], COMPACT_QUOTATION_TEMPLATE_HEADERS)) return 4
+  if (matchesTemplateHeader(matrix[5], BILINGUAL_QUOTATION_TEMPLATE_HEADERS)) return 5
+  return -1
 }
 
 /**
- * headerRows: 当前模板的单行中英双语表头，逐列按标签名识别。
+ * headerRows: 当前模板的单行英文或中英双语表头，逐列按标签名识别。
  * 返回的 dieSize 为 -1 表示该表没有「芯片大小」列，取值处需按 -1 兜底成空串。
  */
 export function detectQuotationColumnMapping(headerRows, { minColumns = DEFAULT_MIN_COLUMNS } = {}) {

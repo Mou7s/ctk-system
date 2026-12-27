@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // 需要 DOM：本文件 mount 组件/flushPromises，默认的 node 环境没有 document
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { createPinia, defineStore, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
@@ -49,6 +50,26 @@ async function workbookFile(rows, name) {
 // 客户 Excel 的 S/N 列自己重复/乱序（37、39 各出现两次），预览里照着 S/N 显示会让用户看到的
 // 序号和入库后的序号不一致，而入库侧已固定 1..N。
 describe('Quotation page Excel upload preview numbering', () => {
+  it('预览紧凑版模板的单头和首条明细，空城市不读取客户类型', async () => {
+    const { wrapper, state } = await mountPage()
+    const XLSX = await import('xlsx/xlsx.mjs')
+    const workbook = XLSX.read(readFileSync('server/templates/外贸销售报价单模板.xlsx'), { type: 'buffer' })
+    const sheet = workbook.Sheets['报价单']
+    XLSX.utils.sheet_add_aoa(sheet, [
+      ['客户甲', '终端甲', '印度', '', '分销商', 7.2, '2026-10-21', 'FOB Shenzhen', '30days', 'Net 30', null, 'Alex'],
+    ], { origin: 'A4' })
+    XLSX.utils.sheet_add_aoa(sheet, [[1, 'MAT-001', 'CTK-001', 'SOT-23', 72]], { origin: 'A6' })
+    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 })
+    await state.processExcelFile(await workbookFile(rows, '报价单.xlsx'))
+    expect(state.parseError).toBe('')
+    expect(state.parsedData).toMatchObject({
+      customerName: '客户甲', endUser: '终端甲', country: '印度', city: '', customerStyle: '分销商',
+      rate: 7.2, quoteDate: '2026-10-21', deliveryTerms: 'FOB Shenzhen', validity: '30days', paymentTerm: 'Net 30', contact: 'Alex',
+      lines: [{ materialCode: 'MAT-001', ctkMpn: 'CTK-001', originalPriceRmb: 72 }],
+    })
+    wrapper.unmount()
+  })
+
   it('预览序号按行顺序 1..N，不跟着客户表格的 S/N 列', async () => {
     const { wrapper, state } = await mountPage()
     const file = await workbookFile([

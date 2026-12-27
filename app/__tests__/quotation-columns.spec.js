@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectQuotationColumnMapping } from '@ctk-system/shared'
+import { detectQuotationColumnMapping, quotationTemplateHeaderIndex } from '@ctk-system/shared'
 import { detectColumnMapping } from '../../server/utils/quotation-parser.ts'
 
 // 服务端解析器（入库）与前端上传预览各有一套表头映射，这里同时校验两边，
@@ -37,6 +37,15 @@ const LEGACY_CN = [
 const NEW_COLUMN_KEYS = ['quoteDate', 'country', 'customerStyle', 'manufacturerMpn', 'rate', 'priceUsdPc', 'leadTime', 'remark']
 
 describe('quotation workbook column mapping', () => {
+  it('rejects shifted or incomplete detail headers in both template layouts', () => {
+    const compact = CURRENT_16_EN.map(label => label.split('\n')[0])
+    compact[10] = 'SPQ/Reel (pcs)'
+    expect(quotationTemplateHeaderIndex([[], [], [], [], compact])).toBe(4)
+    expect(quotationTemplateHeaderIndex([[], [], [], [], [], CURRENT_16_EN])).toBe(5)
+    expect(quotationTemplateHeaderIndex([[], [], [], [], compact.slice(1)])).toBe(-1)
+    expect(quotationTemplateHeaderIndex([[], [], [], [], [], [...CURRENT_16_EN].reverse()])).toBe(-1)
+  })
+
   it('maps the current 16-column template after moving code, name, package, and RMB price first', () => {
     const mapping = detectQuotationColumnMapping([CURRENT_16_EN])
 

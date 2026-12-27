@@ -2,7 +2,7 @@ import { domesticPriceToKpcs, domesticQuotationUnit } from '../../app/packages/s
 import { getXlsxSync } from './lazy-deps'
 import { DEFAULT_QUOTATION_UNIT, formatQuotationOptionViolations, normalizeQuotationOptionValue, quotationOptionViolations } from './quotation-options'
 import { extractQuotationValidity, normalizeQuotationValidity } from './quotation-validity'
-import { isCurrentQuotationTemplateHeader } from '../../app/packages/shared/quotationColumns.js'
+import { quotationTemplateHeaderIndex } from '../../app/packages/shared/quotationColumns.js'
 
 /**
  * 报价单明细行（2026-09-16 新模板「标准报价单模板」口径）：
@@ -650,11 +650,11 @@ export function parseQuotationWorkbook(
   }
   if (matrix.some(isDomesticHeader)) throw new Error('检测到内贸报价单模板，请从“内贸销售报价单”页面上传')
 
-  if (options.requireLatestTemplate && (sheetName !== '报价单' || !isCurrentQuotationTemplateHeader(matrix[5]))) {
+  const headerRowIndex = options.requireLatestTemplate ? quotationTemplateHeaderIndex(matrix) : matrix.findIndex(isHeaderRow)
+  if (options.requireLatestTemplate && (sheetName !== '报价单' || headerRowIndex < 0)) {
     throw new Error('该文件不是最新版外贸报价单模板，请下载最新模板后再上传')
   }
 
-  const headerRowIndex = options.requireLatestTemplate ? 5 : matrix.findIndex(isHeaderRow)
   if (headerRowIndex < 0) throw new Error('未找到报价单明细表头，请使用标准报价单模板')
 
   const headerRows = [matrix[headerRowIndex] || []]

@@ -30,7 +30,7 @@ export {
 } from './salesPriceTrend.js';
 export { buildIncomingInspectionReportDocument } from './incomingInspectionReport.js';
 export { applyQuotationPasteGrid, parseQuotationPaste, parseQuotationPasteGrid } from './quotationPaste.js';
-export { detectQuotationColumnMapping, isCurrentQuotationTemplateHeader } from './quotationColumns.js';
+export { detectQuotationColumnMapping, isCurrentQuotationTemplateHeader, quotationTemplateHeaderIndex } from './quotationColumns.js';
 export { cleanQuotationText, isQuotationPlaceholder } from './quotationText.js';
 export { mapQuotationAnalysisPayload } from './quotationAnalysis.js';
 export {

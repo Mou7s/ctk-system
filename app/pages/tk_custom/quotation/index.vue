@@ -1325,7 +1325,7 @@ import {
   computeQuotationUsdPc,
   createQuotationPasteHistory,
   detectQuotationColumnMapping,
-  isCurrentQuotationTemplateHeader,
+  quotationTemplateHeaderIndex,
   formatQuotationDate,
   formatQuotationLeadTime,
   formatQuotationOptionViolations,
@@ -2785,8 +2785,8 @@ async function processExcelFile(file) {
     }
     if (matrix.some(isDomesticHeader)) throw new Error('检测到内贸报价单模板，请从“内贸销售报价单”页面上传')
 
-    const headerRowIndex = 5
-    if (sheetName !== '报价单' || !isCurrentQuotationTemplateHeader(matrix[headerRowIndex])) {
+    const headerRowIndex = quotationTemplateHeaderIndex(matrix)
+    if (sheetName !== '报价单' || headerRowIndex < 0) {
       throw new Error('该文件不是最新版外贸报价单模板，请下载最新模板后再上传')
     }
     const headers = [matrix[headerRowIndex]]
@@ -2795,8 +2795,11 @@ async function processExcelFile(file) {
     // 别再手写一套 else-if：顺序写反会把「终端客户」当成「客户」
     const colMap = detectQuotationColumnMapping(headers)
 
-    // 当前模板第 4 行是三个独立条款栏，第 5 行是联系人与联系方式。
-    const headCells = matrix.slice(0, 7).flat().map((cell) => String(cell ?? '').trim())
+    // 紧凑版的单头标签和值分别在第 3、4 行，空值不能借用相邻列。
+    const compact = headerRowIndex === 4
+    const compactValue = (label) => matrix[3]?.[matrix[2].findIndex((cell) => norm(cell) === label)]
+    const cleanTerm = (label) => cleanQuotationText(compactValue(label)).replace(/[;；]+$/u, '').trim()
+    const headCells = matrix.slice(0, headerRowIndex).flat().map((cell) => String(cell ?? '').trim())
     const termsText = headCells.find((value) => /trading\s*terms/i.test(value) || /payment\s*terms?/i.test(value)) || ''
     const deliveryMatch = /trading\s*terms\s*:\s*([\s\S]*?)(?=\s*(?:quotation\s*valid|payment\s*terms?|contact|email|phone|whatsapp|wechat)\s*:|$)/i.exec(termsText)
     // 用 shared 里的同一份正则：导出写什么、这里就读什么
@@ -2815,7 +2818,13 @@ async function processExcelFile(file) {
       }
       return ''
     }
-    for (let r = 0; r < Math.min(matrix.length, 8); r += 1) {
+    if (compact) {
+      deliveryTerms = cleanTerm('tradingterms')
+      validity = normalizeQuotationValidity(cleanTerm('quotationvalid'))
+      paymentTerm = cleanTerm('paymentterms')
+      contact = cleanTerm('contact').replace(/^_+$/u, '')
+    }
+    for (let r = 0; !compact && r < headerRowIndex; r += 1) {
       const row = matrix[r] || []
       for (let c = 0; c < row.length; c += 1) {
         const val = String(row[c] ?? '').trim()
@@ -2839,7 +2848,7 @@ async function processExcelFile(file) {
     }
 
     const readHeaderValue = (matches) => {
-      for (let r = 0; r < Math.min(matrix.length, 7); r += 1) {
+      for (let r = 0; r < headerRowIndex; r += 1) {
         const row = matrix[r] || []
         for (let c = 0; c < row.length; c += 1) {
           if (!matches(norm(row[c]))) continue
@@ -2852,19 +2861,18 @@ async function processExcelFile(file) {
       }
       return ''
     }
-    const headerCustomer = readHeaderValue((value) => (value.includes('客户') || value.includes('quoteto')) && !value.includes('终端') && !value.includes('性质') && !value.includes('style'))
-    const headerEndUser = readHeaderValue((value) => value.includes('终端客户') || value.includes('enduser'))
+    const headerCustomer = compact ? cleanQuotationText(compactValue('customer')) : readHeaderValue((value) => (value.includes('客户') || value.includes('quoteto')) && !value.includes('终端') && !value.includes('性质') && !value.includes('style'))
+    const headerEndUser = compact ? cleanQuotationText(compactValue('enduser')) : readHeaderValue((value) => value.includes('终端客户') || value.includes('enduser'))
     const headerCountry = String(normalizeQuotationOptionValue(
       'country',
-      readHeaderValue((value) => value.includes('国家') || value.includes('country')),
+      compact ? compactValue('country') : readHeaderValue((value) => value.includes('国家') || value.includes('country')),
     ) ?? '')
-    const headerCustomerStyle = readHeaderValue((value) => value.includes('性质') || value.includes('style'))
-    const headerRateText = readHeaderValue((value) => (value.includes('汇率') || value === 'rate') && !value.includes('usd'))
-    const headerQuoteDateText = readHeaderValue((value) => (value.includes('日期') || value === 'date') && !value.includes('交期') && !value.includes('leadtime'))
+    const headerCustomerStyle = compact ? cleanQuotationText(compactValue('customertype')) : readHeaderValue((value) => value.includes('性质') || value.includes('style'))
+    const headerRateText = compact ? compactValue('exchangerate') : readHeaderValue((value) => (value.includes('汇率') || value === 'rate') && !value.includes('usd'))
+    const headerQuoteDateText = compact ? compactValue('quotedate') : readHeaderValue((value) => (value.includes('日期') || value === 'date') && !value.includes('交期') && !value.includes('leadtime'))
     const headerRate = normRate(headerRateText)
     const headerQuoteDate = excelDateText(headerQuoteDateText)
 
-    // 当前模板只有第 6 行表头，明细从第 7 行开始。
     const dataStart = headerRowIndex + 1
     const rawLines = matrix.slice(dataStart).filter((r) => r && r.some((c) => c != null && String(c).trim() !== ''))
     const lines = rawLines.map((row, idx) => {
@@ -2908,7 +2916,7 @@ async function processExcelFile(file) {
       customerName: headerCustomer,
       endUser: headerEndUser,
       country: headerCountry || lines.find((l) => l.country)?.country || '中国',
-      city: readHeaderValue((value) => /^(?:城市(?:\/city|city)?|city)[:：]?$/i.test(value)),
+      city: compact ? cleanQuotationText(compactValue('city')) : readHeaderValue((value) => /^(?:城市(?:\/city|city)?|city)[:：]?$/i.test(value)),
       customerStyle: headerCustomerStyle || lines.find((l) => l.customerStyle)?.customerStyle || '终端',
       rate: headerRate ?? lines.find((l) => l.rate != null)?.rate ?? 6.7,
       quoteDate: headerQuoteDate || lines.find((l) => l.quoteDate)?.quoteDate || '',

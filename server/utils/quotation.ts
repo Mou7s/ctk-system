@@ -2300,7 +2300,7 @@ export function buildQuotationTemplateWorkbook(templateBuffer: Uint8Array, heade
       })
       return rowXml
     })
-    syncQuotationPrintArea(files, sheetXml)
+    syncQuotationPrintArea(files, sheetXml, isCompact16Col ? detailStartRow - 1 : undefined)
     files[sheetPath] = encoder.encode(sheetXml)
     return Buffer.from(zipSync(files))
   }

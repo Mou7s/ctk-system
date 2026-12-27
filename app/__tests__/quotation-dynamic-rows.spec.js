@@ -34,10 +34,12 @@ describe('报价单动态明细行', () => {
     expect(parsed.lines.at(-1).ctkMpn).toBe('CTK-501')
     const workbook = XLSX.read(bytes, { type: 'buffer' })
     const sheet = workbook.Sheets[workbook.SheetNames[0]]
-    expect(sheet.L507.f).toContain('E507')
-    expect(sheet.L507.v).toBe(10)
-    expect(sheet.M507.v).toBe(0.01)
-    expect(decoder.decode(unzipSync(bytes)['xl/workbook.xml'])).toContain('$P$507')
+    expect(sheet.L506.f).toContain('E506')
+    expect(sheet.L506.v).toBe(10)
+    expect(sheet.M506.v).toBe(0.01)
+    const workbookXml = decoder.decode(unzipSync(bytes)['xl/workbook.xml'])
+    expect(workbookXml).toContain('$P$506')
+    expect(workbookXml).toContain('!$5:$5')
   })
 
   it('旧内贸无页脚工作簿继续读取表头之后的全部明细', () => {
