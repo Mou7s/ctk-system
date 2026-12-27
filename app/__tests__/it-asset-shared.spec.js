@@ -132,7 +132,7 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
       osVersion: 'Windows 10 专业版',
       useDept: '工程部',
       userName: '王工',
-      ipAddress: '192.168.1.131',
+      ipAddress: '192.0.2.10',
     })
     expect(configRows).toEqual([
       { key: 'assetName', label: '名称', value: '办公台式机' },
@@ -222,7 +222,7 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
         osVersion: 'Windows 10 专业版',
         useDept: '国内跟单组',
         userName: '马智慧',
-        ipAddress: '192.168.1.89',
+        ipAddress: '192.0.2.20',
       },
     ])
     expect(html).toContain('i5-6500/16G/512G SSD')
@@ -232,7 +232,7 @@ describe('IT asset shared helpers and 70x50mm label builder', () => {
     expect(html).not.toContain('>系统<')
     expect(html).not.toContain('Windows 10 专业版')
     expect(html).not.toContain('>IP<')
-    expect(html).not.toContain('192.168.1.89')
+    expect(html).not.toContain('192.0.2.20')
   })
 
   it('renders company header when topReserveMm is set to 0 for blank label rolls', () => {
