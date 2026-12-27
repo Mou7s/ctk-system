@@ -66,7 +66,7 @@ describe('sampleProgressColumnWidth', () => {
     expect(all.customerName).toBeGreaterThan(124)
   })
 
-  it('compiles TkSampleProgressGrid.vue and sampleProgress/index.vue without SFC errors and keeps compact defaults + pageSize 100', () => {
+  it('compiles TkSampleProgressGrid.vue and sampleProgress/index.vue without SFC errors and keeps the table layout and pageSize 50', () => {
     const files = [
       resolve(process.cwd(), 'app/packages/ui/TkSampleProgressGrid.vue'),
       resolve(process.cwd(), 'app/pages/tk_custom/sampleProgress/index.vue'),
@@ -83,12 +83,15 @@ describe('sampleProgressColumnWidth', () => {
 
     const pageSource = readFileSync(files[1], 'utf8')
     const gridSource = readFileSync(files[0], 'utf8')
-    expect(pageSource).toContain('pageSize: 100')
+    expect(pageSource).toContain('pageSize: 50')
     expect(gridSource).toContain(':resize="false"')
 
-    const sizes = [...pageSource.matchAll(/\{\s*key:\s*'[^']+',[\s\S]*?size:\s*(\d+)/g)].map((m) => Number(m[1]))
-    expect(sizes.length).toBe(33)
-    const firstNineTotal = sizes.slice(0, 9).reduce((sum, n) => sum + n, 0)
-    expect(firstNineTotal).toBeLessThanOrEqual(800)
+    expect(pageSource).toContain(':columns="tableColumns"')
+    expect(pageSource).toContain('min-w-[1080px] table-fixed')
+    const columns = pageSource.slice(pageSource.indexOf('const tableColumns = computed'), pageSource.indexOf('const salespersonFilterValue'))
+    const widths = [...columns.matchAll(/w-\[(\d+)%\]/g)].map(match => Number(match[1]))
+    const [sample, product, customer, salesperson, delivery, customerProgress, progress, stage, actions] = widths
+    expect(sample + product + customer + delivery + customerProgress + stage + actions).toBe(100)
+    expect(sample + product + salesperson + delivery + progress + stage + actions).toBe(100)
   })
 })

@@ -9,10 +9,9 @@ describe('手机外贸报价录入的滚动布局', () => {
     const body = source.match(/class="quotation-entry-body ([^"]+)"/)[1]
     const lines = source.match(/class="quotation-entry-lines ([^"]+)"/)[1]
     expect(body).toContain('overflow-y-auto')
-    expect(body).toContain('sm:overflow-hidden')
     expect(lines).toContain('min-h-[24rem]')
     expect(lines).toContain('shrink-0')
-    expect(lines).toContain('sm:min-h-0')
+    expect(lines).toContain('sm:min-h-[18rem]')
     expect(lines).toContain('sm:flex-1')
     expect(source).toContain('supports-[height:100dvh]:h-[92dvh]')
   })

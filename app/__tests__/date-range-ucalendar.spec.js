@@ -18,7 +18,6 @@ const MIGRATED_SITES = [
   'app/pages/tk_custom/exception/index.vue',
   'app/pages/monitor/logininfor/index.vue',
   'app/pages/system/config/index.vue',
-  'app/pages/tk_custom/sampleProgress/index.vue',
   'app/pages/tk_custom/salesPriceTrend/index.vue',
   'app/pages/system/dict/index.vue',
   'app/pages/system/user/index.vue',
@@ -56,6 +55,15 @@ describe('统一日期范围选择组件 TkDateRangePicker 与 dateRange 工具'
       expect(template.match(/type="date"/g) || []).toHaveLength(0)
     })
   }
+
+  it('样品进度使用原生范围日历和共享日期工具', () => {
+    const source = sourceOf('app/pages/tk_custom/sampleProgress/index.vue')
+    expect(source).toContain('<UPopover v-model:open="dateRangeOpen"')
+    expect(source.match(/<UCalendar\b[^>]*\brange\b/g)).toHaveLength(1)
+    expect(source).toContain('from \'@/packages/shared/dateRange\'')
+    expect(source).toContain('calendarToArray(range, \'date\')')
+    expect(source).not.toContain('type="date"')
+  })
 
   it('DATE_RANGE_PRESETS 顺序包含 今天 / 近7天 / 近30天 / 本月 / 上月', () => {
     expect(DATE_RANGE_PRESETS.map((p) => p.label)).toEqual(['今天', '近7天', '近30天', '本月', '上月'])
