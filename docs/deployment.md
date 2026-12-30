@@ -249,6 +249,12 @@ ATTENDANCE_COMPANY_TITLE=示例企业有限公司（制造中心）
   - 通讯录自动同步：`NUXT_WECOM_AUTO_SYNC_ENABLED`（默认 `1`）、`NUXT_WECOM_AUTO_SYNC_INTERVAL_MS`（默认 `3600000`）、`NUXT_WECOM_AUTO_SYNC_INITIAL_DELAY_MS`（默认 `30000`）。
 - **IT 资产外源 SSH 只读采集（可选）**：`NUXT_LVDUN_SSH_HOST` / `PORT` / `USER` / `KEY_PATH`。
 - **厂区广播 Jukebox（可选）**：`NUXT_JUKEBOX_ENGINE_MODE=embedded`（已内嵌至 Nitro）、`NUXT_JUKEBOX_ENGINE_ENABLED`（本地默认 `0`，生产按需设 `1`）、`NUXT_JUKEBOX_VOLUME`、`NUXT_JUKEBOX_MEDIA_BACKUP_PATH`、`NUXT_JUKEBOX_STATE_PATH`。
+  - **存储与状态格式**：音频文件按内容寻址存储在 `<HOST_JUKEBOX_BACKUP_DIR>/<sha256前2位>/<sha256>`（无扩展名，目录权限 `0700`、文件权限 `0600`）；调度状态文件 `schedule_state.json` 中 `mediaManifest` 为以 `mediaId` 字符串为键的对象，`relativePath` 应使用 `tk_music_media.storage_key`（部分历史迁移数据的 `player_path` 可能带扩展名，不能直接用于拼接磁盘路径）。
+  - **计划同步与轮换规则**：调度固定使用 `Asia/Shanghai` 时区；可通过 `schedule_type=custom` 配合 ISO 星期（`1`–`7`，逗号分隔）或 `weekdays` / `weekends` 拆分多套互不重叠的轮换计划。`embedded` 模式启动时仅加载 `schedule_state.json`，不会自动从 MySQL 全量拉取；且 `NUXT_NITRO_JOB_BROADCAST_SYNC=0`（默认关闭）时，直接修改数据库排期后需手动触发 `/prod-api/tk_custom/jukebox/schedule/sync`（或备份后按 `syncMusicPlan()` 格式更新 `schedule_state.json` 并重启应用容器）才会生效。
+  - **常见排障要点**：
+    1. 触发窗口容差固定为 `10s`，错过窗口不会补播；同步时若某条计划内任意一首曲目未满足 `sync_status='ready'` 且 `player_sha256 = sha256`，该条计划会被整条剔除且不写入 `recentErrors`。
+    2. 排查未播或异常时，按顺序检查 `schedule_state.json`（`lastPlayed`、`activePlayback`、`recentErrors`、`mtime`）、宿主机 PulseAudio/PipeWire 套接字及默认输出设备音量/静音状态、以及磁盘剩余空间（避免磁盘满导致状态写入失败）。
+    3. 批量导入音频后建议在容器内用 `ffprobe` 复核 `codec`、`duration_ms` 与 `sha256`，确保不会混入截断或空音频文件。
 
 ### 4. Nitro 后台定时任务开关（`NUXT_NITRO_JOB_*`）
 

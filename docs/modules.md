@@ -107,7 +107,7 @@ flowchart LR
 | 企业微信通讯录 | `/tk_custom/wxuser` | 企业微信组织架构与成员同步预览、差异校验及定时自动同步 | MySQL、企业微信 API |
 | 企业微信消息 | `/tk_custom/msgtowx` | 企业微信应用消息/群机器人消息发送管理与推送记录查询 | MySQL、企业微信 API |
 | 金蝶快捷指令 | `/tk_custom/kingdeeMaintenance` | 面向运维人员的 ERP 常用诊断与受控只读/维护指令入口 | K3 WebAPI / SQL Server |
-| 厂区广播（Jukebox） | `/tk_custom/jukebox` | 厂区上下班铃声与背景音乐曲库管理、按周/节假日定时排程、手动插播、音量控制与播放状态监控 | MySQL、Nitro 内嵌播放器（MPV IPC / FFprobe） |
+| 厂区广播（Jukebox） | `/tk_custom/jukebox` | 厂区上下班铃声与背景音乐曲库管理、按周/节假日及 `custom` 星期轮换定时排程、手动插播、音量控制与播放状态监控 | MySQL、Nitro 内嵌播放器（MPV IPC / FFprobe） |
 | 外发上锡导出 | `/tk_custom/wfExport` | 委外加工对账与明细数据一键格式化导出 | MySQL / K3 SQL Server |
 | 抽奖管理 | `/tk_custom/lucky/admin` | 企业年会/活动抽奖规则配置、参与名单管理与中奖结果导出 | MySQL |
 
